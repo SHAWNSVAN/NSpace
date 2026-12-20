@@ -86,7 +86,13 @@ enum UISelfTest {
                 await runEmptyTrashButtonScenario(wc: wc, window: window)
                 return finish()
             }
+            if env["NSPACE_UITEST_ONLY"] == "dragend" {
+                runDragEndCallbackScenario()
+                return finish()
+            }
 
+            // 崩溃型回归放最前：命中时进程直接中止，后面场景不会写出假绿的报告
+            runDragEndCallbackScenario()
             capture(window, "00-baseline")
             let baseline = window.frame
             // 窗口尺寸持久化根因锁（用户报告"更新后尺寸回默认"）：关闭 macOS 原生窗口恢复，
@@ -3777,6 +3783,41 @@ enum UISelfTest {
         }
         record(listSelBeta && listSelAlpha && iconSelBeta && iconSelAlpha,
                "I-75 同目录已载入态连续 reveal 立即选中目标文件（list=\(listSelBeta)/\(listSelAlpha) icon=\(iconSelBeta)/\(iconSelAlpha)）")
+    }
+
+    /// I-76 回归：表格的拖拽结束回调不得转发 super。
+    /// NSTableView 不实现 draggingEnded:（NSCollectionView 实现），转发即抛「无法识别的选择器」→ App 退出。
+    /// 触发条件：拖拽在表格上方结束且未被接收（如拖回原目录）。draggingExited: 基类有实现，一并调用。
+    private static func runDragEndCallbackScenario() {
+        let table = FocusReportingTableView()
+        let info = StubDraggingInfo()
+        table.draggingExited(nil)
+        table.draggingExited(info)
+        table.draggingEnded(info)
+        record(true, "I-76 表格 draggingExited/draggingEnded 回调不崩溃")
+    }
+
+    /// 回调不被读取时的最小 NSDraggingInfo：只用私有粘贴板，绝不碰用户剪贴板
+    @MainActor
+    private final class StubDraggingInfo: NSObject, NSDraggingInfo {
+        let draggingDestinationWindow: NSWindow? = nil
+        let draggingSourceOperationMask: NSDragOperation = []
+        let draggingLocation: NSPoint = .zero
+        let draggedImageLocation: NSPoint = .zero
+        let draggedImage: NSImage? = nil
+        let draggingPasteboard = NSPasteboard(name: NSPasteboard.Name("nspace.uitest.stub.\(UUID().uuidString)"))
+        let draggingSource: Any? = nil
+        let draggingSequenceNumber: Int = 0
+        var draggingFormation: NSDraggingFormation = .none
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 0
+        var springLoadingHighlight: NSSpringLoadingHighlight = .none
+
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        func resetSpringLoading() {}
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                    using: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
     }
 
     // MARK: 工具

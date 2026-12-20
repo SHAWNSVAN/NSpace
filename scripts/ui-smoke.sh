@@ -315,6 +315,8 @@ require_pass "I-74 搜索面板 ⌘↩ 快速跳转在搜索框与结果表均�
 # I-75 沙盒 App（微信等）selectFile public.item 声明 + 同目录已载入态连续 reveal 立即选中
 require_pass "I-75 Info.plist 声明 public.item (Viewer/None) 以通过沙盒 App 定位校验"
 require_pass "I-75 同目录已载入态连续 reveal 立即选中目标文件"
+# I-76 拖拽在表格上方结束且未被接收时，draggingEnded: 转发 super 触发「无法识别的选择器」崩溃
+require_pass "I-76 表格 draggingExited/draggingEnded 回调不崩溃"
 
 echo "==== M17 断言校验完毕 (exit=$CODE) ===="
 # 测试沙箱铁律收尾（I-46 / M28 / I-47）：清理 UITEST 隔离态，绝不留测试残留在用户真实域

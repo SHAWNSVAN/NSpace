@@ -35,9 +35,9 @@ final class FocusReportingTableView: NSTableView {
         super.draggingExited(sender)
     }
 
+    /// 不得转发 super：NSTableView 不实现 draggingEnded:（NSCollectionView 才实现），转发即崩溃
     override func draggingEnded(_ sender: any NSDraggingInfo) {
         onDragExited?()
-        super.draggingEnded(sender)
     }
 
     /// I-43：本次 super.mouseDown 期间是否发起了拖拽（由 delegate 的 pasteboardWriterForRow 置位）——
