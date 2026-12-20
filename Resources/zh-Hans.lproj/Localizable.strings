@@ -237,6 +237,7 @@
 "settings.terminal.terminal" = "终端 Terminal";
 "settings.terminal.warp" = "Warp";
 "settings.terminal.kitty" = "kitty";
+"settings.terminal.ghostty" = "Ghostty";
 "column.created" = "创建日期";
 "column.added" = "添加日期";
 "column.reset" = "恢复默认列";

@@ -128,7 +128,7 @@ enum UISelfTest {
 
             await runInitialLayoutScenario(wc: wc, window: window, baseline: baseline)
 
-            // ── 场景 I-79 / I-80：新窗口与 ⌘T 采用默认布局 ──
+            // ── 场景 I-79 / I-80 / I-81：新窗口与 ⌘T 采用默认布局；Ghostty 进终端候选 ──
             await runDefaultLayoutAndTerminalScenario(wc: wc)
 
             await runFileOperationsScenario(wc: wc, window: window)
@@ -3827,7 +3827,7 @@ enum UISelfTest {
                                     using: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
     }
 
-    /// I-79 / I-80：新窗口与 ⌘T 采用默认布局（出厂四宫格）。
+    /// I-79 / I-80 / I-81：新窗口与 ⌘T 采用默认布局（出厂四宫格）；Ghostty 进终端候选。
     /// 只读偏好：测试实例的 UserDefaults 就是用户的真实偏好域，所以起点挑一个与默认不同的布局来对照。
     private static func runDefaultLayoutAndTerminalScenario(wc: MainWindowController) async {
         let factory = Preferences.resolvedLayoutRaw(stored: nil)
@@ -3868,6 +3868,33 @@ enum UISelfTest {
         } else {
             record(true, "I-80 ⌘T 新工作区采用默认布局（本机存的默认布局不是有效布局，跳过）")
         }
+
+        let hasGhostty = Preferences.terminalOptions.contains {
+            $0.id == "com.mitchellh.ghostty" && $0.nameKey == "settings.terminal.ghostty"
+        }
+        func table(_ localization: String) -> [String: String] {
+            Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil,
+                            localization: localization)
+                .flatMap { NSDictionary(contentsOf: $0) as? [String: String] } ?? [:]
+        }
+        let zh = table("zh-Hans")["settings.terminal.ghostty"] ?? "缺"
+        let en = table("en")["settings.terminal.ghostty"] ?? "缺"
+        let settings = SettingsWindowController.shared
+        let tabBefore = settings.uiTestSelectedTabIndex
+        settings.showWindow(nil)
+        try? await Task.sleep(for: .milliseconds(300))
+        let wanted = Preferences.terminalOptions.map { L10n.t($0.nameKey) }
+        var listed = false
+        for i in 0..<5 where !listed {
+            settings.uiTestSelectTab(i)
+            try? await Task.sleep(for: .milliseconds(100))
+            listed = settings.window.map { viewTree($0.contentView) }?
+                .compactMap { $0 as? NSPopUpButton }.contains { $0.itemTitles == wanted } ?? false
+        }
+        settings.uiTestSelectTab(tabBefore)
+        settings.window?.close()
+        record(hasGhostty && zh == "Ghostty" && en == "Ghostty" && listed,
+               "I-81 Ghostty 在终端候选里且中英文文案齐全（候选=\(hasGhostty) zh=\(zh) en=\(en) 设置弹窗列出=\(listed)）")
     }
 
     // MARK: 工具

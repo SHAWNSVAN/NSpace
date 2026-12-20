@@ -242,5 +242,6 @@ enum Preferences {
         ("com.apple.Terminal", "settings.terminal.terminal"),
         ("dev.warp.Warp-Stable", "settings.terminal.warp"),
         ("net.kovidgoyal.kitty", "settings.terminal.kitty"),
+        ("com.mitchellh.ghostty", "settings.terminal.ghostty"),
     ]
 }

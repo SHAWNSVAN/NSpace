@@ -237,6 +237,7 @@
 "settings.terminal.terminal" = "Terminal";
 "settings.terminal.warp" = "Warp";
 "settings.terminal.kitty" = "kitty";
+"settings.terminal.ghostty" = "Ghostty";
 "column.created" = "Date Created";
 "column.added" = "Date Added";
 "column.reset" = "Reset Columns";

@@ -317,9 +317,10 @@ require_pass "I-75 Info.plist 声明 public.item (Viewer/None) 以通过沙盒 A
 require_pass "I-75 同目录已载入态连续 reveal 立即选中目标文件"
 # I-76 拖拽在表格上方结束且未被接收时，draggingEnded: 转发 super 触发「无法识别的选择器」崩溃
 require_pass "I-76 表格 draggingExited/draggingEnded 回调不崩溃"
-# I-79 / I-80 新窗口与 ⌘T 采用默认布局（出厂四宫格）
+# I-79 / I-80 新窗口与 ⌘T 采用默认布局（出厂四宫格）；I-81 Ghostty 进终端候选
 require_pass "I-79 出厂默认布局是四宫格"
 require_pass "I-80 ⌘T 新工作区采用默认布局"
+require_pass "I-81 Ghostty 在终端候选里且中英文文案齐全"
 
 echo "==== M17 断言校验完毕 (exit=$CODE) ===="
 # 测试沙箱铁律收尾（I-46 / M28 / I-47）：清理 UITEST 隔离态，绝不留测试残留在用户真实域
