@@ -378,8 +378,9 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         openWorkspaceTab(at: nil)
     }
 
-    /// 新建工作区标签 = **复制当前工作区**：同一布局，每个可见窗格继承它当前的
-    /// 路径 / 排序 / 隐藏 / 视图模式。`directory` 非空时只把**活动窗格**换到那个目录
+    /// 新建工作区标签 = **采用默认布局**：窗格内容沿用当前工作区，每个窗格继承它当前的
+    /// 路径 / 排序 / 隐藏 / 视图模式。默认布局的窗格比现在多时，多出的开在活动窗格的当前位置；
+    /// 比现在少时取前几个。`directory` 非空时只把**活动窗格**换到那个目录
     /// （外部打开走这条：v0.19.26 起它落在工作区标签上，不再往窗格里塞看不见的标签）。
     ///
     /// `allowEvictingOldest` 为 false 时，已达工作区上限就**不新建**、改为把活动窗格就地导航过去：
@@ -400,16 +401,16 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         }
         let current = grid.sessionWindow()
         let activeIndex = current.activePaneIndex
+        let layout = PaneLayout(rawValue: Preferences.defaultLayoutRaw) ?? grid.layout
         // 直接拿窗格现态造快照（而不是另手抄一遍字段）：PaneGridController.restoreSession
         // 靠「目标态 == 现态」判定跳过重建，两处字段一旦漂开，那条跳过就会失效而且没人察觉。
-        let fresh = SessionWindow(
-            layoutRaw: current.layoutRaw,
-            panes: grid.visiblePanes.enumerated().map { i, pane in
-                var sp = pane.sessionPane()
-                if i == activeIndex, let directory { sp.tab.path = directory.path }
-                return sp
-            },
-            activePaneIndex: activeIndex)
+        var active = current.panes[activeIndex]
+        if let directory { active.tab.path = directory.path }
+        var panes = Array(current.panes.prefix(layout.paneCount))
+        if panes.indices.contains(activeIndex) { panes[activeIndex] = active }
+        panes.append(contentsOf: Array(repeating: active, count: layout.paneCount - panes.count))
+        let fresh = SessionWindow(layoutRaw: layout.rawValue, panes: panes,
+                                  activePaneIndex: min(activeIndex, layout.paneCount - 1))
         workspaces.append(fresh, limit: limit, histories: grid.sessionHistories())
         grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories)
         refreshWorkspaceTabs()

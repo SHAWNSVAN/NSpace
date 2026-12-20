@@ -8,9 +8,12 @@ enum Preferences {
 
     /// 新窗口/新工作区标签的默认布局（用户点名：单栏还是双栏要可配）
     static var defaultLayoutRaw: Int {
-        get { d.object(forKey: "defaultLayout") as? Int ?? 1 }  // 1 = 单窗格
+        get { resolvedLayoutRaw(stored: d.object(forKey: "defaultLayout") as? Int) }
         set { d.set(newValue, forKey: "defaultLayout") }
     }
+
+    /// 偏好里没存过时用出厂默认
+    static func resolvedLayoutRaw(stored: Int?) -> Int { stored ?? PaneLayout.quad.rawValue }
 
     /// 新窗格的默认视图模式（icons=0/list=1/columns=2）
     static var defaultViewModeRaw: Int {

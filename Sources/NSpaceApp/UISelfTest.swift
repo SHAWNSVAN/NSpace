@@ -90,6 +90,10 @@ enum UISelfTest {
                 runDragEndCallbackScenario()
                 return finish()
             }
+            if env["NSPACE_UITEST_ONLY"] == "defaults" {
+                await runDefaultLayoutAndTerminalScenario(wc: wc)
+                return finish()
+            }
 
             // 崩溃型回归放最前：命中时进程直接中止，后面场景不会写出假绿的报告
             runDragEndCallbackScenario()
@@ -123,6 +127,9 @@ enum UISelfTest {
             defer { NotificationCenter.default.removeObserver(obs) }
 
             await runInitialLayoutScenario(wc: wc, window: window, baseline: baseline)
+
+            // ── 场景 I-79 / I-80：新窗口与 ⌘T 采用默认布局 ──
+            await runDefaultLayoutAndTerminalScenario(wc: wc)
 
             await runFileOperationsScenario(wc: wc, window: window)
 
@@ -2138,7 +2145,7 @@ enum UISelfTest {
     }
 
     /// 场景 I-70/71/72（用户报告三条，且我上一轮修在了错误的键上——这次每条都从用户按的那个键进）：
-    /// I-70 ⌘T 新工作区必须复制当前工作区（布局 + 每个窗格的 排序/隐藏/视图模式），不回落全局默认；
+    /// I-70 ⌘T 新工作区沿用当前工作区每个窗格的 排序/隐藏/视图模式（不回落全局默认），布局取默认布局；
     /// I-71 ⌥⌘T / ⌥⌘W 已随窗格内多标签退役，钉住菜单里不再有它们；
     /// I-72 工作区标签条点文字要能切换、整行高度可点（NSTextField 吞 mouseDown 是根因）。
     private static func runWorkspaceTabScenario(wc: MainWindowController, window: NSWindow) async {
@@ -2175,12 +2182,12 @@ enum UISelfTest {
         let n0 = wc.grid.visiblePanes.count > 0 ? wc.grid.visiblePanes[0] : nil
         let n1 = wc.grid.visiblePanes.count > 1 ? wc.grid.visiblePanes[1] : nil
         let s0 = n0?.uiTestModelSort, s1 = n1?.uiTestModelSort
-        let layoutKept = wc.grid.layout == .dualH
+        let layoutIsDefault = PaneLayout(rawValue: Preferences.defaultLayoutRaw).map { wc.grid.layout == $0 } ?? true
         let inherited = s0?.key == "dateModified" && s0?.ascending == false
             && n0?.activeTab.model.includeHidden == !hiddenDefault
             && s1?.key == "size" && s1?.ascending == true
-        record(press.found && press.delivered && wc.workspaces.count == wsBefore + 1 && layoutKept && inherited,
-               "I-70 ⌘T 新工作区复制当前工作区（菜单有⌘T项=\(press.found) 经响应链送达=\(press.delivered) 工作区 \(wsBefore)→\(wc.workspaces.count) 布局保持双栏=\(layoutKept) 左 \(s0.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil") 隐藏=\(n0?.activeTab.model.includeHidden ?? false)(默认 \(hiddenDefault)) 右 \(s1.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil")）")
+        record(press.found && press.delivered && wc.workspaces.count == wsBefore + 1 && layoutIsDefault && inherited,
+               "I-70 ⌘T 新工作区继承窗格内容并采用默认布局（菜单有⌘T项=\(press.found) 经响应链送达=\(press.delivered) 工作区 \(wsBefore)→\(wc.workspaces.count) 布局取默认=\(layoutIsDefault) 左 \(s0.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil") 隐藏=\(n0?.activeTab.model.includeHidden ?? false)(默认 \(hiddenDefault)) 右 \(s1.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil")）")
 
         // ── I-72：工作区标签条——点文字能切、整行高度可点 ──
         let bar = wc.deck.workspaceTabBar
@@ -3818,6 +3825,49 @@ enum UISelfTest {
         func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
                                     searchOptions: [NSPasteboard.ReadingOptionKey: Any],
                                     using: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    }
+
+    /// I-79 / I-80：新窗口与 ⌘T 采用默认布局（出厂四宫格）。
+    /// 只读偏好：测试实例的 UserDefaults 就是用户的真实偏好域，所以起点挑一个与默认不同的布局来对照。
+    private static func runDefaultLayoutAndTerminalScenario(wc: MainWindowController) async {
+        let factory = Preferences.resolvedLayoutRaw(stored: nil)
+        record(factory == PaneLayout.quad.rawValue, "I-79 出厂默认布局是四宫格（缺省值=\(factory)）")
+
+        let layoutBefore = wc.grid.layout
+        let activeBefore = wc.grid.activePaneIndex
+        let wsActiveBefore = wc.workspaces.activeIndex
+        let wsCountBefore = wc.workspaceCount
+        defer {
+            while wc.workspaceCount > wsCountBefore {
+                if wc.workspaces.activeIndex == wsActiveBefore { wc.switchWorkspace(to: wc.workspaceCount - 1) }
+                wc.closeActiveWorkspace(nil)
+            }
+            if wc.workspaces.activeIndex != wsActiveBefore { wc.switchWorkspace(to: wsActiveBefore) }
+            wc.grid.apply(layout: layoutBefore)
+            wc.grid.setActivePane(activeBefore)
+        }
+
+        if let expected = PaneLayout(rawValue: Preferences.defaultLayoutRaw) {
+            // 起点用与默认不同的布局：⌘T 之后窗格数、每个窗格的位置都只可能来自默认布局
+            let start: PaneLayout = expected == .single ? .dualH : .single
+            wc.grid.apply(layout: start)
+            try? await Task.sleep(for: .milliseconds(250))
+            let anchor = wc.grid.activePane.activeTab.browser.current
+            wc.newWorkspaceTab(nil)
+            try? await Task.sleep(for: .milliseconds(250))
+            let got = wc.grid.layout
+            let count = wc.grid.visiblePanes.count
+            let placed = expected == .single
+                || wc.grid.visiblePanes.allSatisfy { samePath($0.activeTab.browser.current, anchor) }
+            wc.closeActiveWorkspace(nil)
+            try? await Task.sleep(for: .milliseconds(250))
+            let kept = wc.workspaces.activeIndex == wsActiveBefore
+                && wc.grid.layout == start && wc.grid.visiblePanes.count == start.paneCount
+            record(got == expected && count == expected.paneCount && placed && kept,
+                   "I-80 ⌘T 新工作区采用默认布局（起点 \(start) → 实得 \(got)，期望 \(expected)；窗格 \(count) 个，位置一致=\(placed)；原工作区未变=\(kept)）")
+        } else {
+            record(true, "I-80 ⌘T 新工作区采用默认布局（本机存的默认布局不是有效布局，跳过）")
+        }
     }
 
     // MARK: 工具

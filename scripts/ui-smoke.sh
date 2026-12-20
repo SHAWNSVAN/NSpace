@@ -298,7 +298,7 @@ require_pass "I-68 点已高亮的侧栏行仍然跳转"
 require_pass "I-68 停在书签目录时侧栏高亮指向它"
 # I-70/71/72 ⌘T 新工作区继承 / ⌥⌘T 标签栏可见 / 工作区标签条可点（用户报告，从真实菜单键等价物进）
 require_pass "沙箱守卫[I-70]: 工作区夹具在自建临时目录内"
-require_pass "I-70 ⌘T 新工作区复制当前工作区"
+require_pass "I-70 ⌘T 新工作区继承窗格内容并采用默认布局"
 require_pass "I-72 工作区标签条点文字即切换且整行可点"
 require_pass "I-71 窗格内多标签已退役"
 require_pass "I-64 子目录夹具放回原处"
@@ -317,6 +317,9 @@ require_pass "I-75 Info.plist 声明 public.item (Viewer/None) 以通过沙盒 A
 require_pass "I-75 同目录已载入态连续 reveal 立即选中目标文件"
 # I-76 拖拽在表格上方结束且未被接收时，draggingEnded: 转发 super 触发「无法识别的选择器」崩溃
 require_pass "I-76 表格 draggingExited/draggingEnded 回调不崩溃"
+# I-79 / I-80 新窗口与 ⌘T 采用默认布局（出厂四宫格）
+require_pass "I-79 出厂默认布局是四宫格"
+require_pass "I-80 ⌘T 新工作区采用默认布局"
 
 echo "==== M17 断言校验完毕 (exit=$CODE) ===="
 # 测试沙箱铁律收尾（I-46 / M28 / I-47）：清理 UITEST 隔离态，绝不留测试残留在用户真实域
