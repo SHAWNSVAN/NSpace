@@ -2402,12 +2402,14 @@ enum UISelfTest {
         defer { try? fs.removeItem(at: box) }
 
         let names = ["wsA", "wsC", "wsB", "wsD", "wsE", "wsF", "wsG", "wsH"]
+        let longName = String(repeating: "x", count: 28)
         var dirs: [String: URL] = [:]
         for n in names {
-            let d = box.appendingPathComponent(n, isDirectory: true)
+            let d = box.appendingPathComponent("\(n)-\(longName)", isDirectory: true)
             try? fs.createDirectory(at: d, withIntermediateDirectories: true)
             dirs[n] = d
         }
+        let windowReady = await ensureWindowActive(window)
         let wsBefore = wc.workspaceCount
         let layoutBefore = wc.grid.layout
         let activeBefore = wc.workspaces.activeIndex
@@ -2463,7 +2465,7 @@ enum UISelfTest {
         let afterB = indexOf(dirs["wsB"]!) == nil
             && wc.workspaceCount == countBeforeB - 1
             && isActive(dirs["wsC"]!)
-        let hitAndFrameB = hoverB && closeB != nil && hitB == "NSButton"
+        let hitAndFrameB = windowReady && hoverB && closeB != nil && hitB == "NSButton"
         record(hitAndFrameB && afterB,
                "M05 点 B 的 × 关闭 B 并回 MRU 前一个 C（悬停=\(hoverB) 关闭钮=\(closeB != nil) 命中视图=\(hitB) 关闭=\(afterB) 活动下标=\(idxC)→\(wc.workspaces.activeIndex) 活跃=\(activePath())）")
 
@@ -2533,12 +2535,16 @@ enum UISelfTest {
             record(false, "M07 找不到 wsH")
             return
         }
+        bar.uiTestScrollItemToVisible(0)
+        layoutBar()
+        let hVisibleBefore = bar.uiTestItemFullyVisible(idxH)
+        let offsetBefore = bar.uiTestScrollOffsetX
         bar.uiTestScrollItemToVisible(idxH)
         layoutBar()
         let hFrame = bar.uiTestItemFrame(idxH)
-        let hVisible = hFrame.map {
-            $0.midX >= bar.bounds.minX && $0.midX <= bar.bounds.maxX
-        } ?? false
+        let hVisible = bar.uiTestItemFullyVisible(idxH)
+        let offsetAfter = bar.uiTestScrollOffsetX
+        let didScroll = !hVisibleBefore && hVisible && offsetAfter > offsetBefore
         _ = bar.uiTestHoverItem(idxH, in: window)
         layoutBar()
         let countBeforeH = wc.workspaceCount
@@ -2550,21 +2556,25 @@ enum UISelfTest {
             && indexOf(dirs["wsE"]!) != nil && indexOf(dirs["wsF"]!) != nil && indexOf(dirs["wsG"]!) != nil
             && wc.workspaceCount == countBeforeH - 1
             && samePath(URL(fileURLWithPath: activeAfterH), URL(fileURLWithPath: activeBeforeH))
-        record(hVisible && hitH == "NSButton" && onlyTargetClosed,
-               "M07 滚动后点 × 只关闭目标 H 一次（可见=\(hVisible) 命中视图=\(hitH) 只关目标=\(onlyTargetClosed) 数量 \(countBeforeH)→\(wc.workspaceCount) 活跃保持=\(activeAfterH)）")
+        record(windowReady && didScroll && hFrame != nil && hitH == "NSButton" && onlyTargetClosed,
+               "M07 滚动后点 × 只关闭目标 H 一次（滚动 \(offsetBefore)→\(offsetAfter) 前可见=\(hVisibleBefore) 后可见=\(hVisible) 命中视图=\(hitH) 只关目标=\(onlyTargetClosed) 数量 \(countBeforeH)→\(wc.workspaceCount) 活跃保持=\(activeAfterH)）")
 
         guard let idxF = indexOf(dirs["wsF"]!) else {
             record(false, "M07 找不到 wsF")
             return
         }
+        let fWindowReady = await ensureWindowActive(window)
         bar.uiTestScrollItemToVisible(idxF)
         layoutBar()
-        if let f = bar.uiTestItemFrame(idxF) {
+        let fFrame = bar.uiTestItemFrame(idxF)
+        let fVisible = bar.uiTestItemFullyVisible(idxF)
+        let fHit = fFrame.map { bar.uiTestHitsItem(idxF, at: NSPoint(x: $0.midX, y: $0.midY)) } ?? false
+        if let f = fFrame {
             bar.uiTestClick(at: NSPoint(x: f.midX, y: f.midY), in: window)
         }
         await settle(350)
-        record(isActive(dirs["wsF"]!),
-               "M07 滚动后点标签正文仍可切换（活跃=\(activePath()) 期望=\(dirs["wsF"]!.path)）")
+        record(fWindowReady && fVisible && fHit && isActive(dirs["wsF"]!),
+               "M07 滚动后点标签正文仍可切换（可见=\(fVisible) 命中=\(fHit) 活跃=\(activePath()) 期望=\(dirs["wsF"]!.path)）")
     }
 
     private static func runPasteAndRenameScenario(wc: MainWindowController, window: NSWindow) async {
@@ -3493,6 +3503,7 @@ enum UISelfTest {
         try? await Task.sleep(for: .milliseconds(150))
         window.contentView?.layoutSubtreeIfNeeded()
         let listVC = pane.activeTab.listVC
+        let windowReady = await ensureWindowActive(window)
 
         func cleared() -> Bool {
             listVC.uiTestRawSelectionCount == 0
@@ -3506,8 +3517,8 @@ enum UISelfTest {
         let singlePill = pane.uiTestRefreshAndSelectionPillVisible()
         let singleClicked = listVC.uiTestClickBlank()
         let singleCleared = cleared()
-        record(singleBefore == 1 && singlePill && singleClicked && singleCleared,
-               "M01 列表单选文件点空白：真实选区与计数归零、命令无旧目标（前\(singleBefore) 药丸\(singlePill) 点击\(singleClicked) 清空\(singleCleared)）")
+        record(windowReady && singleBefore == 1 && singlePill && singleClicked && singleCleared,
+               "M01 列表单选文件点空白：真实选区与计数归零、命令无旧目标（激活\(windowReady) 前\(singleBefore) 药丸\(singlePill) 点击\(singleClicked) 清空\(singleCleared)）")
 
         let emptyClicked = listVC.uiTestClickBlank()
         record(emptyClicked && cleared(),
@@ -3572,6 +3583,7 @@ enum UISelfTest {
             try? await Task.sleep(for: .milliseconds(100))
             let aBefore = paneA.activeTab.listVC.selectedURLs
             let bBefore = paneB.activeTab.listVC.selectedURLs
+            let windowReady2 = await ensureWindowActive(window)
             let clickedB = paneB.activeTab.listVC.uiTestClickBlank()
             try? await Task.sleep(for: .milliseconds(100))
             let aAfter = paneA.activeTab.listVC.selectedURLs
@@ -3579,7 +3591,7 @@ enum UISelfTest {
             let activeB = wc.grid.activePane === paneB
             let focusB = (window.firstResponder as? NSView)?.isDescendant(of: paneB.view) ?? false
             let keptA = aBefore.count == 1 && aAfter.count == 1 && samePath(aAfter[0], fileA)
-            record(clickedB && keptA && bBefore.count == 1 && bAfter.isEmpty && activeB && focusB,
+            record(windowReady2 && clickedB && keptA && bBefore.count == 1 && bAfter.isEmpty && activeB && focusB,
                    "M02 点另一窗格空白：原窗格选区保留、本窗格清空、焦点与命令归点击窗格（点击\(clickedB) A保留\(keptA) B清空\(bAfter.isEmpty) 活动\(activeB) 焦点\(focusB)）")
         } else {
             record(false, "M02 双窗格布局未生成两个可见窗格")
@@ -4206,7 +4218,7 @@ enum UISelfTest {
                 wc.closeWorkspace(at: wc.workspaceCount - 1)
             }
         }
-        hostWindow.makeKeyAndOrderFront(nil)
+        let hostReady = await ensureWindowActive(hostWindow)
         _ = await pollFS { !NSApp.windows.contains { $0.windowController is MainWindowController && $0 !== hostWindow && $0.isVisible } }
         try? await Task.sleep(for: .milliseconds(100))
         let ws0 = wc.workspaceCount
@@ -4222,8 +4234,8 @@ enum UISelfTest {
             wc.workspaces.activeIndex == idxA1 && wc.workspaceCount == countBeforeCurrent
                 && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fA1) }
         }
-        record(currentHitSelected && wc.matchingExternalWorkspace(at: dirA) == idxA1,
-               "M10 外部定位优先当前同目录单窗格标签（命中=\(currentHitSelected) 数量=\(countBeforeCurrent)→\(wc.workspaceCount)）")
+        record(hostReady && currentHitSelected && wc.matchingExternalWorkspace(at: dirA) == idxA1,
+               "M10 外部定位优先当前同目录单窗格标签（激活\(hostReady) 命中=\(currentHitSelected) 数量=\(countBeforeCurrent)→\(wc.workspaceCount)）")
 
         // 同窗最近使用优先：再建一个同目录 + 一个异目录激活，MRU 中最近匹配应是后建的同目录标签
         wc.openSinglePaneWorkspaceTab(at: dirA)
@@ -4246,8 +4258,7 @@ enum UISelfTest {
         try? await Task.sleep(for: .milliseconds(200))
         let wc2Before = wc2.workspaceCount
         let hostBeforeOther = wc.workspaceCount
-        hostWindow.makeKeyAndOrderFront(nil)
-        try? await Task.sleep(for: .milliseconds(120))
+        _ = await ensureWindowActive(hostWindow)
         delegate.application(NSApp, open: [fC])
         let otherHit = await pollFS {
             wc2.window?.isKeyWindow == true && wc2.grid.layout == .single
@@ -4764,6 +4775,13 @@ enum UISelfTest {
             try? await Task.sleep(for: .milliseconds(100))
         }
         return cond()
+    }
+
+    @discardableResult
+    private static func ensureWindowActive(_ window: NSWindow) async -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        return await pollFS(10) { NSApp.isActive && window.isKeyWindow && window.isVisible }
     }
 
     /// 路径等价（消解 /var⟷/private/var 符号链接差异）

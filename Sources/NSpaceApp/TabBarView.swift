@@ -212,6 +212,11 @@ final class TabBarView: NSView {
                                           eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
         return item.menu(for: ev)
     }
+    var uiTestScrollOffsetX: CGFloat { scroll.contentView.bounds.origin.x }
+    func uiTestItemFullyVisible(_ i: Int) -> Bool {
+        guard let f = uiTestItemFrame(i) else { return false }
+        return f.minX >= scroll.frame.minX && f.maxX <= scroll.frame.maxX
+    }
     /// 把第 i 个胶囊滚进可见区并刷新滚动几何，供滚动后命中回归
     func uiTestScrollItemToVisible(_ i: Int) {
         guard items.indices.contains(i) else { return }

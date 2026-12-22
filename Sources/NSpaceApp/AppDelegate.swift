@@ -78,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             sessionReady = true
             flushPendingExternalOpens()   // I-60：补落地恢复期间排队的外部打开（此刻窗口已在）
-            NSApp.activate()
+            NSApp.activate(ignoringOtherApps: true)
             if UISelfTest.isEnabled {
                 UISelfTest.run(delegate: self)
             } else if ProcessInfo.processInfo.environment["NSPACE_CONFLICT_PREVIEW"] != nil {
@@ -241,28 +241,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for directory in dirOrder {
             let selecting = picks[directory]
             if Preferences.externalOpenTarget == "newWindow" {
-                openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                let target = openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                NSApp.activate(ignoringOtherApps: true)
+                target.window?.makeKeyAndOrderFront(nil)
                 continue
             }
             if let (hitWC, index) = matchingExternalWorkspace(at: directory) {
+                NSApp.activate(ignoringOtherApps: true)
                 hitWC.window?.makeKeyAndOrderFront(nil)
                 hitWC.focusExternalWorkspace(at: index, selecting: selecting)
-                NSApp.activate()
                 continue
             }
             if let wc = activeMainWindowController() {
                 let limit = Preferences.workspaceTabLimit
                 if limit > 0, wc.workspaceCount >= limit {
-                    openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                    let target = openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                    NSApp.activate(ignoringOtherApps: true)
+                    target.window?.makeKeyAndOrderFront(nil)
                 } else {
                     wc.openSinglePaneWorkspaceTab(at: directory)
                     if let selecting { wc.grid.activePane.reveal(selecting) }
+                    NSApp.activate(ignoringOtherApps: true)
                     wc.window?.makeKeyAndOrderFront(nil)
-                    NSApp.activate()
                 }
                 continue
             }
-            openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+            let target = openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+            NSApp.activate(ignoringOtherApps: true)
+            target.window?.makeKeyAndOrderFront(nil)
         }
     }
 
