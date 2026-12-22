@@ -184,6 +184,9 @@ enum UISelfTest {
             // ── 场景 M01-M03：列表空白清选（真实选区/计数/命令目标/双窗格/双击空白）──────
             await runListBlankSelectionScenario(wc: wc, window: window)
 
+            // ── 场景 M04：分栏空白清选（目录/文件/多选/父列清选/预览与右列联动）──────
+            await runColumnBlankSelectionScenario(wc: wc, window: window)
+
             // ── 场景 M29：相对时间纯逻辑（6 桶 keyTitle 落位 + 日期列本年隐年/非本年显年）──────
             runRelativeTimeUnit()
 
@@ -3263,6 +3266,101 @@ enum UISelfTest {
         let active = wc.grid.activePane
         active.setViewMode(.list)
         active.activeTab.listVC.uiTestSelect(urls: [])
+        active.navigate(to: fs.homeDirectoryForCurrentUser)
+        try? await Task.sleep(for: .milliseconds(200))
+        if assertSandboxed(box) { try? fs.removeItem(at: box) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private static func runColumnBlankSelectionScenario(wc: MainWindowController, window: NSWindow) async {
+        let fs = FileManager.default
+        let box = fs.temporaryDirectory
+            .appendingPathComponent("nspace-uitest-blankcol-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        guard assertSandboxed(box) else {
+            record(false, "沙箱守卫[M04]: 分栏空白清选夹具在自建临时目录内")
+            return
+        }
+        record(true, "沙箱守卫[M04]: 分栏空白清选夹具在自建临时目录内")
+        let sub = box.appendingPathComponent("sub")
+        let fileA = box.appendingPathComponent("a.txt")
+        let fileB = box.appendingPathComponent("b.txt")
+        try? fs.createDirectory(at: sub, withIntermediateDirectories: true)
+        try? Data("a".utf8).write(to: fileA)
+        try? Data("b".utf8).write(to: fileB)
+
+        let layoutWas = wc.grid.layout
+        wc.grid.apply(layout: .single)
+        let pane = wc.grid.activePane
+        pane.setViewMode(.columns)
+        pane.navigate(to: box)
+        _ = await pollFS { (pane.activeTab.columnVC?.columns.first?.items.count ?? 0) >= 3 }
+        try? await Task.sleep(for: .milliseconds(200))
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard let colVC = pane.activeTab.columnVC else {
+            record(false, "M04 分栏视图未创建")
+            wc.grid.apply(layout: layoutWas)
+            if assertSandboxed(box) { try? fs.removeItem(at: box) }
+            return
+        }
+
+        // ① 选目录 → 右列展开；父列点空白 → 父列清选、右列收起、地址栏回父目录
+        let selectedDir = colVC.uiTestSelect(inColumn: 0, urls: [sub])
+        _ = await pollFS { colVC.columns.count >= 2 }
+        try? await Task.sleep(for: .milliseconds(150))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let dirExpanded = colVC.columns.count >= 2 && samePath(pane.uiTestCurrentURL, sub)
+        let dirClicked = colVC.uiTestClickBlank(inColumn: 0)
+        try? await Task.sleep(for: .milliseconds(200))
+        let dirCleared = colVC.columns.count == 1
+            && colVC.columns.first?.tableView.selectedRowIndexes.isEmpty == true
+            && colVC.uiTestFocusedRawSelectionCount == 0
+            && !colVC.uiTestHasPreview
+            && samePath(pane.uiTestCurrentURL, box)
+            && samePath(pane.uiTestViewCurrentDirectory, box)
+            && pane.currentSelectionCount == 0
+            && colVC.uiTestFocusedColumnIndex == 0
+        let dirFocus = (window.firstResponder as? NSView)?.isDescendant(of: colVC.view) ?? false
+        record(selectedDir && dirExpanded && dirClicked && dirCleared && dirFocus,
+               "M04 分栏选目录后点父列空白：父列清选、右列收起、地址栏/焦点/计数一致（展开\(dirExpanded) 点击\(dirClicked) 清空\(dirCleared) 焦点\(dirFocus)）")
+
+        // ② 选文件 → 预览列出现；点空白 → 选区为空、预览移除、地址栏留在本列目录
+        let selectedFile = colVC.uiTestSelect(inColumn: 0, urls: [fileA])
+        try? await Task.sleep(for: .milliseconds(150))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let filePreviewShown = colVC.uiTestHasPreview && samePath(pane.uiTestCurrentURL, box)
+        let fileClicked = colVC.uiTestClickBlank(inColumn: 0)
+        try? await Task.sleep(for: .milliseconds(200))
+        let fileCleared = colVC.columns.count == 1
+            && colVC.uiTestFocusedRawSelectionCount == 0
+            && !colVC.uiTestHasPreview
+            && samePath(pane.uiTestCurrentURL, box)
+            && samePath(pane.uiTestViewCurrentDirectory, box)
+            && pane.currentSelectionCount == 0
+        record(selectedFile && filePreviewShown && fileClicked && fileCleared,
+               "M04 分栏选文件后点空白：真实选区为空、预览移除、地址栏留本列（预览\(filePreviewShown) 点击\(fileClicked) 清空\(fileCleared)）")
+
+        // ③ 多选 → 点空白 → 真实选区为空、无预览、命令目标清空
+        let selectedMulti = colVC.uiTestSelect(inColumn: 0, urls: [fileA, fileB])
+        try? await Task.sleep(for: .milliseconds(100))
+        let multiBefore = colVC.columns.first?.tableView.selectedRowIndexes.count ?? 0
+        let multiClicked = colVC.uiTestClickBlank(inColumn: 0)
+        try? await Task.sleep(for: .milliseconds(200))
+        let multiCleared = colVC.columns.count == 1
+            && colVC.uiTestFocusedRawSelectionCount == 0
+            && !colVC.uiTestHasPreview
+            && samePath(pane.uiTestCurrentURL, box)
+            && samePath(pane.uiTestViewCurrentDirectory, box)
+            && pane.currentSelectionCount == 0
+        let inlineRowGate = !FocusReportingTableView.isBlankClick(row: 0)
+            && FocusReportingTableView.isBlankClick(row: -1)
+        record(selectedMulti && multiBefore == 2 && multiClicked && multiCleared && inlineRowGate,
+               "M04 分栏多选后点空白：真实选区为空、无预览、行内点击不误判（前\(multiBefore) 点击\(multiClicked) 清空\(multiCleared) 行判定\(inlineRowGate)）")
+
+        wc.grid.apply(layout: layoutWas)
+        try? await Task.sleep(for: .milliseconds(250))
+        let active = wc.grid.activePane
+        active.setViewMode(.list)
         active.navigate(to: fs.homeDirectoryForCurrentUser)
         try? await Task.sleep(for: .milliseconds(200))
         if assertSandboxed(box) { try? fs.removeItem(at: box) }

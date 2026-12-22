@@ -77,6 +77,27 @@ final class FileColumnViewController: NSViewController, FilePaneContent, FilePan
         columns.indices.contains(focusedColumnIndex) ? columns[focusedColumnIndex].items.map(\.url) : []
     }
 
+    var uiTestFocusedColumnIndex: Int { focusedColumnIndex }
+    var uiTestHasPreview: Bool { preview != nil }
+
+    @discardableResult
+    func uiTestSelect(inColumn index: Int, urls: [URL]) -> Bool {
+        guard columns.indices.contains(index) else { return false }
+        let col = columns[index]
+        let wanted = Set(urls.map { $0.standardizedFileURL.path })
+        var idx = IndexSet()
+        for (i, item) in col.items.enumerated()
+        where wanted.contains(item.url.standardizedFileURL.path) { idx.insert(i) }
+        col.tableView.selectRowIndexes(idx, byExtendingSelection: false)
+        return !idx.isEmpty
+    }
+
+    @discardableResult
+    func uiTestClickBlank(inColumn index: Int, clickCount: Int = 1) -> Bool {
+        guard columns.indices.contains(index) else { return false }
+        return columns[index].uiTestClickBlank(clickCount: clickCount)
+    }
+
     /// 焦点列所在目录（粘贴/新建/空白右键的落点）
     var currentDirectory: URL {
         columns.indices.contains(focusedColumnIndex) ? columns[focusedColumnIndex].directory : model.directory
@@ -634,7 +655,7 @@ final class ColumnUnit: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private(set) var items: [FileItem] = []
     private(set) var isLoading = false
     let tableView = FocusReportingTableView()
-    private let scroll = NSScrollView()
+    private let scroll = BlankAreaScrollView()
     private weak var owner: FileColumnViewController?
 
     /// 列私有读取器：列是临时视图，直接局部实例（不动共享 model）
@@ -654,6 +675,12 @@ final class ColumnUnit: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tableView.onInteract = { [weak self] in
             guard let self else { return }
             self.owner?.columnInteracted(self)
+        }
+        scroll.onBlankClick = { [weak self] in
+            guard let self else { return }
+            self.owner?.columnInteracted(self)
+            self.window?.makeFirstResponder(self.tableView)
+            if !self.tableView.selectedRowIndexes.isEmpty { self.tableView.deselectAll(nil) }
         }
         tableView.menuProvider = { [weak self] _ in
             guard let self else { return nil }
@@ -874,6 +901,27 @@ final class ColumnUnit: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo,
                    row: Int, dropOperation op: NSTableView.DropOperation) -> Bool {
         owner?.acceptDrop(in: self, info: info, row: row, operation: op) ?? false
+    }
+
+    /// 走真实窗口事件路由点末行下方空白（hitTest → mouseDown，不走清选捷径）
+    @discardableResult
+    func uiTestClickBlank(clickCount: Int = 1) -> Bool {
+        layoutSubtreeIfNeeded()
+        guard let window else { return false }
+        let rows = tableView.numberOfRows
+        let y = rows > 0 ? tableView.rect(ofRow: rows - 1).maxY + 4 : 4
+        let loc = tableView.convert(NSPoint(x: tableView.bounds.midX, y: y), to: nil)
+        guard tableView.row(at: tableView.convert(loc, from: nil)) < 0 else { return false }
+        let t = ProcessInfo.processInfo.systemUptime
+        guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [],
+                                            timestamp: t, windowNumber: window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: clickCount, pressure: 1),
+              let up = NSEvent.mouseEvent(with: .leftMouseUp, location: loc, modifierFlags: [],
+                                          timestamp: t + 0.05, windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: clickCount, pressure: 0) else { return false }
+        window.sendEvent(down)
+        window.sendEvent(up)
+        return true
     }
 }
 
