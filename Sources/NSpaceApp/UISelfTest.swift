@@ -272,6 +272,7 @@ enum UISelfTest {
             // ── 场景 I-52：外部/浏览器 reveal 落点可配（默认现有窗口新标签，不弹新窗）──────────────
             // 放在搜索之后（会开关窗口，须让搜索场景先在干净窗口态跑）；自身清理回进入前状态供场景6。
             await runExternalOpenTargetScenario(delegate: delegate)
+            await runExternalLocalizationScenario(delegate: delegate)
             window.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(200))
 
@@ -4008,6 +4009,168 @@ enum UISelfTest {
     }
 
     /// 场景 I-74：MIT 公理重构与新特性全链路（沙箱临时目录内）
+    /// M10 / M11：外部定位跨窗口只复用同目录单窗格标签，按当前→同窗最近→其他前窗；
+    /// 同名异路径/多窗格不命中；未命中新开单窗格，重复请求不增标签，同批同目录归并选中首个文件，隐藏文件可定位。
+    private static func runExternalLocalizationScenario(delegate: AppDelegate) async {
+        let fs = FileManager.default
+        let token = String(UUID().uuidString.prefix(8))
+        let root = fs.temporaryDirectory.appendingPathComponent("nspace-uitest-m10-\(token)", isDirectory: true)
+        let dirA = root.appendingPathComponent("A", isDirectory: true)
+        let dirB = root.appendingPathComponent("B", isDirectory: true)
+        let dirC = root.appendingPathComponent("C", isDirectory: true)
+        let same1 = root.appendingPathComponent("left/same", isDirectory: true)
+        let same2 = root.appendingPathComponent("right/same", isDirectory: true)
+        let dirH = root.appendingPathComponent("H", isDirectory: true)
+        let dirM = root.appendingPathComponent("M", isDirectory: true)
+        for d in [dirA, dirB, dirC, same1, same2, dirH, dirM] {
+            try? fs.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        let fA1 = dirA.appendingPathComponent("a1.txt")
+        let fA2 = dirA.appendingPathComponent("a2.txt")
+        let fC = dirC.appendingPathComponent("c.txt")
+        let fSame1 = same1.appendingPathComponent("same.txt")
+        let hidden = dirH.appendingPathComponent(".hidden")
+        let fH1 = dirH.appendingPathComponent("h1.txt")
+        let fM1 = dirM.appendingPathComponent("m1.txt")
+        let fM2 = dirM.appendingPathComponent("m2.txt")
+        for f in [fA1, fA2, fC, fSame1, hidden, fH1, fM1, fM2] {
+            try? Data("x".utf8).write(to: f)
+        }
+        record(assertSandboxed(root), "沙箱守卫[M10]: 外部定位夹具在自建临时目录内")
+        guard assertSandboxed(root) else { return }
+        defer { try? fs.removeItem(at: root) }
+        guard let wc = NSApp.windows.compactMap({ $0.windowController as? MainWindowController }).first,
+              let hostWindow = wc.window else {
+            record(false, "M10 外部定位跨窗口匹配"); return
+        }
+        let prevTarget = Preferences.externalOpenTarget
+        let prevLimit = Preferences.workspaceTabLimit
+        Preferences.externalOpenTarget = "newTab"
+        Preferences.workspaceTabLimit = 0
+        defer {
+            Preferences.externalOpenTarget = prevTarget
+            Preferences.workspaceTabLimit = prevLimit
+        }
+        func closeExtras(baseline: Int) {
+            while wc.workspaceCount > baseline {
+                wc.closeWorkspace(at: wc.workspaceCount - 1)
+            }
+        }
+        hostWindow.makeKeyAndOrderFront(nil)
+        _ = await pollFS { !NSApp.windows.contains { $0.windowController is MainWindowController && $0 !== hostWindow && $0.isVisible } }
+        try? await Task.sleep(for: .milliseconds(100))
+        let ws0 = wc.workspaceCount
+        let wins0 = NSApp.windows.filter { $0.windowController is MainWindowController && $0.isVisible }.count
+
+        // 当前标签优先：当前单窗格就在 dirA，命中自己，不增标签且选中目标文件
+        wc.openSinglePaneWorkspaceTab(at: dirA)
+        try? await Task.sleep(for: .milliseconds(200))
+        let idxA1 = wc.workspaces.activeIndex
+        let countBeforeCurrent = wc.workspaceCount
+        delegate.application(NSApp, open: [fA1])
+        let currentHitSelected = await pollFS {
+            wc.workspaces.activeIndex == idxA1 && wc.workspaceCount == countBeforeCurrent
+                && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fA1) }
+        }
+        record(currentHitSelected && wc.matchingExternalWorkspace(at: dirA) == idxA1,
+               "M10 外部定位优先当前同目录单窗格标签（命中=\(currentHitSelected) 数量=\(countBeforeCurrent)→\(wc.workspaceCount)）")
+
+        // 同窗最近使用优先：再建一个同目录 + 一个异目录激活，MRU 中最近匹配应是后建的同目录标签
+        wc.openSinglePaneWorkspaceTab(at: dirA)
+        try? await Task.sleep(for: .milliseconds(150))
+        let idxA2 = wc.workspaces.activeIndex
+        wc.openSinglePaneWorkspaceTab(at: dirB)
+        try? await Task.sleep(for: .milliseconds(200))
+        let countBeforeMRU = wc.workspaceCount
+        hostWindow.makeKeyAndOrderFront(nil)
+        delegate.application(NSApp, open: [fA2])
+        let mruHit = await pollFS {
+            wc.workspaces.activeIndex == idxA2 && wc.workspaceCount == countBeforeMRU
+                && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fA2) }
+        }
+        record(mruHit, "M10 外部定位其次同窗最近使用的同目录单窗格标签（命中=\(mruHit) 活动=\(wc.workspaces.activeIndex) 期望=\(idxA2)）")
+
+        // 其他前窗：建第二个单窗格窗口在 dirC，宿主窗无匹配 → 切到该窗并复用
+        let wc2 = delegate.openWindow(at: dirC)
+        wc2.grid.apply(layout: .single)
+        try? await Task.sleep(for: .milliseconds(200))
+        let wc2Before = wc2.workspaceCount
+        let hostBeforeOther = wc.workspaceCount
+        hostWindow.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(120))
+        delegate.application(NSApp, open: [fC])
+        let otherHit = await pollFS {
+            wc2.window?.isKeyWindow == true && wc2.grid.layout == .single
+                && samePath(wc2.grid.activePane.uiTestCurrentURL, dirC)
+                && wc2.workspaceCount == wc2Before && wc.workspaceCount == hostBeforeOther
+                && wc2.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fC) }
+        }
+        let winsAfterOther = NSApp.windows.filter { $0.windowController is MainWindowController && $0.isVisible }.count
+        record(otherHit && winsAfterOther == wins0 + 1,
+               "M10 外部定位再次其他前窗的同目录单窗格标签（命中=\(otherHit) 窗口=\(wins0 + 1)→\(winsAfterOther)）")
+        wc2.window?.close()
+        try? await Task.sleep(for: .milliseconds(200))
+        hostWindow.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(100))
+
+        // 同名异路径不命中：same2 的单窗格不得接住 same1 的请求
+        wc.openSinglePaneWorkspaceTab(at: same2)
+        try? await Task.sleep(for: .milliseconds(180))
+        let countBeforeSame = wc.workspaceCount
+        delegate.application(NSApp, open: [same1])
+        let sameMissNew = await pollFS {
+            wc.workspaceCount == countBeforeSame + 1
+                && wc.grid.layout == .single
+                && samePath(wc.grid.activePane.uiTestCurrentURL, same1)
+        }
+        record(sameMissNew, "M10 同名异路径不命中并新开单窗格（新开=\(sameMissNew) 数量=\(countBeforeSame)→\(wc.workspaceCount)）")
+
+        // 多窗格工作区不命中：把当前工作区切双栏后在同目录再请求，必须新开单窗格而不是复用多窗格
+        wc.grid.apply(layout: .dualH)
+        try? await Task.sleep(for: .milliseconds(180))
+        let countBeforeMulti = wc.workspaceCount
+        delegate.application(NSApp, open: [same1])
+        let multiMissNew = await pollFS {
+            wc.workspaceCount == countBeforeMulti + 1 && wc.grid.layout == .single
+                && samePath(wc.grid.activePane.uiTestCurrentURL, same1)
+        }
+        record(multiMissNew, "M10 仅多窗格工作区不命中且新开单窗格（新开=\(multiMissNew) 数量=\(countBeforeMulti)→\(wc.workspaceCount)）")
+        closeExtras(baseline: ws0)
+        try? await Task.sleep(for: .milliseconds(150))
+
+        // 隐藏文件可定位 + 重复请求不增标签
+        hostWindow.makeKeyAndOrderFront(nil)
+        let countBeforeHidden = wc.workspaceCount
+        delegate.application(NSApp, open: [hidden])
+        let hiddenLocated = await pollFS {
+            wc.workspaceCount == countBeforeHidden + 1 && wc.grid.layout == .single
+                && samePath(wc.grid.activePane.uiTestCurrentURL, dirH)
+                && wc.grid.activePane.uiTestIncludeHidden
+                && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, hidden) }
+        }
+        let hiddenIndex = wc.workspaces.activeIndex
+        delegate.application(NSApp, open: [hidden])
+        try? await Task.sleep(for: .milliseconds(300))
+        let repeatNoNew = wc.workspaceCount == countBeforeHidden + 1
+            && wc.workspaces.activeIndex == hiddenIndex
+        record(hiddenLocated && repeatNoNew,
+               "M11 隐藏文件可定位且重复请求不增标签（隐藏=\(hiddenLocated) 重复不增=\(repeatNoNew)）")
+
+        // 同批同目录归并：两个文件只开一个单窗格并选中首个文件
+        let countBeforeBatch = wc.workspaceCount
+        delegate.application(NSApp, open: [fM1, fM2])
+        let batchOK = await pollFS {
+            wc.workspaceCount == countBeforeBatch + 1 && wc.grid.layout == .single
+                && samePath(wc.grid.activePane.uiTestCurrentURL, dirM)
+                && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fM1) }
+        }
+        record(batchOK, "M11 同批同目录归并只开一个单窗格并选中首个文件（归并=\(batchOK) 数量=\(countBeforeBatch)→\(wc.workspaceCount)）")
+
+        closeExtras(baseline: ws0)
+        hostWindow.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+
     private static func runAxiomaticRefactorAndFeaturesScenario(wc: MainWindowController, window: NSWindow) async {
         let fs = FileManager.default
         let box = fs.temporaryDirectory

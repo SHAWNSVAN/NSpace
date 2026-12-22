@@ -77,6 +77,33 @@ final class WorkspaceManager {
         return path == "/" ? "/" : (path as NSString).lastPathComponent
     }
 
+    // MARK: 外部定位匹配（只认同目录单窗格工作区）
+
+    private static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    private func isSinglePaneMatch(_ state: SessionWindow, _ directory: URL) -> Bool {
+        guard state.layoutRaw == PaneLayout.single.rawValue, state.panes.count == 1 else { return false }
+        return Self.normalizedPath(state.panes[0].tab.path) == Self.normalizedPath(directory.path)
+    }
+
+    func activeSinglePaneIndex(atDirectory directory: URL) -> Int? {
+        guard states.indices.contains(activeIndex), isSinglePaneMatch(states[activeIndex], directory) else { return nil }
+        return activeIndex
+    }
+
+    func recentSinglePaneIndex(atDirectory directory: URL) -> Int? {
+        for i in mru where states.indices.contains(i) && isSinglePaneMatch(states[i], directory) {
+            return i
+        }
+        return nil
+    }
+
+    func firstSinglePaneIndex(atDirectory directory: URL) -> Int? {
+        states.indices.first { isSinglePaneMatch(states[$0], directory) }
+    }
+
     /// 切换前把 grid 当前实时快照与导航历史回灌到活动槽（否则切走的工作区丢失未落盘状态/后退栈）
     func syncActive(_ snapshot: SessionWindow, histories: [(back: [URL], forward: [URL])]? = nil) {
         guard states.indices.contains(activeIndex) else { return }

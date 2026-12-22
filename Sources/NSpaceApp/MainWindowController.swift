@@ -437,6 +437,21 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         (NSApp.delegate as? AppDelegate)?.noteStateChanged()
     }
 
+    func matchingExternalWorkspace(at directory: URL) -> Int? {
+        snapshotIntoActive()
+        if let current = workspaces.activeSinglePaneIndex(atDirectory: directory) { return current }
+        return workspaces.recentSinglePaneIndex(atDirectory: directory)
+    }
+
+    func focusExternalWorkspace(at index: Int, selecting: URL?) {
+        if workspaces.activeIndex != index {
+            switchWorkspace(to: index)
+        }
+        if let selecting { grid.activePane.reveal(selecting) }
+        focusActivePane()
+        syncDeck()
+    }
+
     func openWorkspaceTab(at directory: URL?, allowEvictingOldest: Bool = true) {
         if let directory {
             openSinglePaneWorkspaceTab(at: directory, allowEvictingOldest: allowEvictingOldest)

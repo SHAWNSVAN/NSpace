@@ -206,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openFileURLs(_ urls: [URL]) {
         // 外部打开审计面包屑（I-28 NSFileViewer 链路诊断；单键覆盖写，量恒小）
-        if let first = urls.first {
+        if ProcessInfo.processInfo.environment["NSPACE_UITEST"] == nil, let first = urls.first {
             UserDefaults.standard.set("\(Date().timeIntervalSince1970)|\(first.path)", forKey: "debug.lastExternalOpen")
         }
         // I-60：会话还没恢复完（零窗口时刻）就落地，只会开出一个多余的新窗。先排队。
@@ -234,24 +234,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for directory in dirOrder {
             let selecting = picks[directory]
-            if Preferences.externalOpenTarget != "newWindow", let wc = activeMainWindowController() {
-                // 现有窗口新建**工作区标签**（默认，用户点名）：复用活动窗口，活动窗格落到目标目录。
-                // v0.19.26 前这里走 pane.openNewTab —— 往窗格里塞一个标签，而窗格标签栏默认隐藏，
-                // 于是每次外部打开都在看不见的地方堆一个（用户会话里一个窗格堆到了 5 个），
-                // 既关不掉也回不去。工作区标签条本来就常显、带关闭钮，落这儿才可见可关。
-                //
-                // allowEvictingOldest: false —— 这是**别的 App** 触发的打开。到了工作区上限时
-                // 宁可就地导航，也不能因为对方点了「在访达中显示」就把用户最老的工作区顶掉。
-                wc.openWorkspaceTab(at: directory, allowEvictingOldest: false)
-                if let selecting { wc.grid.activePane.reveal(selecting) }
-                wc.window?.makeKeyAndOrderFront(nil)
-                NSApp.activate()
-            } else if let selecting {
+            if Preferences.externalOpenTarget != "newWindow" {
+                if let (hitWC, index) = matchingExternalWorkspace(at: directory) {
+                    hitWC.window?.makeKeyAndOrderFront(nil)
+                    hitWC.focusExternalWorkspace(at: index, selecting: selecting)
+                    NSApp.activate()
+                    continue
+                }
+                if let wc = activeMainWindowController() {
+                    wc.openSinglePaneWorkspaceTab(at: directory)
+                    if let selecting { wc.grid.activePane.reveal(selecting) }
+                    wc.window?.makeKeyAndOrderFront(nil)
+                    NSApp.activate()
+                    continue
+                }
+            }
+            if let selecting {
                 openWindow(at: directory, selecting: selecting)
             } else {
                 openWindow(at: directory)
             }
         }
+    }
+
+    private func orderedMainWindowControllers() -> [MainWindowController] {
+        var result: [MainWindowController] = []
+        for window in NSApp.orderedWindows {
+            guard let wc = window.windowController as? MainWindowController,
+                  wc.window != nil, !result.contains(where: { $0 === wc }) else { continue }
+            result.append(wc)
+        }
+        for wc in windowControllers where wc.window != nil && !result.contains(where: { $0 === wc }) {
+            result.append(wc)
+        }
+        return result
+    }
+
+    private func matchingExternalWorkspace(at directory: URL) -> (MainWindowController, Int)? {
+        let active = activeMainWindowController()
+        if let active, let index = active.matchingExternalWorkspace(at: directory) {
+            return (active, index)
+        }
+        for wc in orderedMainWindowControllers() where wc !== active {
+            if let index = wc.matchingExternalWorkspace(at: directory) {
+                return (wc, index)
+            }
+        }
+        return nil
     }
 
     /// 活动主窗口（打开模式=activePane 的落点）：优先 keyWindow，其次 mainWindow，再退回任一存活窗口
