@@ -34,6 +34,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     /// isHidden 会被后续布局重新盖回（实测宽度已恢复 202 仍 hidden=true），展开永远失败。
     private var sidebarCollapsedState = false
     private var keyMonitor: Any?
+    private var suppressWorkspaceSync = false
 
     init(kernel: OperationKernel, frecencyStore: FrecencyStore? = nil,
          trashLedger: TrashLedger? = nil,
@@ -165,7 +166,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
             self?.focusActivePane()
         }
         sidebar.onOpenInNewWorkspaceTab = { [weak self] url in
-            self?.openWorkspaceTab(at: url)
+            self?.openSinglePaneWorkspaceTab(at: url)
         }
         grid.onActiveLocationChange = { [weak self] url in
             self?.updateTitle(for: url)
@@ -366,6 +367,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
 
     /// 切换前把 grid 实时快照与导航历史回灌活动槽（否则切走的工作区丢失未落盘状态/后退栈）
     private func snapshotIntoActive() {
+        guard !suppressWorkspaceSync else { return }
         workspaces.syncActive(grid.sessionWindow(), histories: grid.sessionHistories())
     }
 
@@ -379,48 +381,68 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     }
 
     @objc func newWorkspaceTab(_ sender: Any?) {
-        openWorkspaceTab(at: nil)
+        createNewWorkspace(layout: nil, allowEvictingOldest: true)
     }
 
-    /// 新建工作区标签 = **采用默认布局**：窗格内容沿用当前工作区，每个窗格继承它当前的
-    /// 路径 / 排序 / 隐藏 / 视图模式。默认布局的窗格比现在多时，多出的开在活动窗格的当前位置；
-    /// 比现在少时取前几个。`directory` 非空时只把**活动窗格**换到那个目录
-    /// （外部打开走这条：v0.19.26 起它落在工作区标签上，不再往窗格里塞看不见的标签）。
-    ///
-    /// `allowEvictingOldest` 为 false 时，已达工作区上限就**不新建**、改为把活动窗格就地导航过去：
-    /// 外部打开由别的 App 触发，不该因为对方点了「在访达中显示」就把用户排在最前的工作区顶掉。
-    ///
-    /// 旧版 ⌘T 只播种一个窗格、只抄路径，排序等全部回落到全局默认偏好（从未设过 → 恒为「名称」）；
-    /// 其余窗格由窗格池的旧内容补位——于是"右窗格记住了修改日期、左窗格没有"（用户报告）。
-    func openWorkspaceTab(at directory: URL?, allowEvictingOldest: Bool = true) {
+    func uiTestNewWorkspaceTab(defaultLayout: PaneLayout) {
+        createNewWorkspace(layout: defaultLayout, allowEvictingOldest: true)
+    }
+
+    private func resolvedDefaultLayout() -> PaneLayout {
+        PaneLayout(rawValue: Preferences.defaultLayoutRaw) ?? .quad
+    }
+
+    private func freshWorkspace(at directory: URL, layout: PaneLayout) -> SessionWindow {
+        let tab = SessionTab(path: directory.path,
+                             sortKey: Preferences.defaultSortKey,
+                             sortAscending: Preferences.defaultSortAscending,
+                             includeHidden: Preferences.showHiddenByDefault,
+                             viewMode: Preferences.defaultViewModeRaw)
+        let panes = Array(repeating: SessionPane(tab: tab), count: layout.paneCount)
+        return SessionWindow(layoutRaw: layout.rawValue, panes: panes, activePaneIndex: 0)
+    }
+
+    private func createNewWorkspace(layout: PaneLayout?, allowEvictingOldest: Bool) {
+        snapshotIntoActive()
+        let target = layout ?? resolvedDefaultLayout()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let fresh = freshWorkspace(at: home, layout: target)
+        let limit = Preferences.workspaceTabLimit
+        if !allowEvictingOldest, limit > 0, workspaces.count >= limit { return }
+        workspaces.append(fresh, limit: limit, histories: [])
+        grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories, forceReload: true)
+        refreshWorkspaceTabs()
+        focusActivePane()
+        syncDeck()
+        (NSApp.delegate as? AppDelegate)?.noteStateChanged()
+    }
+
+    func openSinglePaneWorkspaceTab(at directory: URL, allowEvictingOldest: Bool = true) {
         snapshotIntoActive()
         let limit = Preferences.workspaceTabLimit
         if !allowEvictingOldest, limit > 0, workspaces.count >= limit {
-            if let directory { grid.activePane.navigate(to: directory) }
+            grid.activePane.navigate(to: directory)
             refreshWorkspaceTabs()
             focusActivePane()
             syncDeck()
             (NSApp.delegate as? AppDelegate)?.noteStateChanged()
             return
         }
-        let current = grid.sessionWindow()
-        let activeIndex = current.activePaneIndex
-        let layout = PaneLayout(rawValue: Preferences.defaultLayoutRaw) ?? grid.layout
-        // 直接拿窗格现态造快照（而不是另手抄一遍字段）：PaneGridController.restoreSession
-        // 靠「目标态 == 现态」判定跳过重建，两处字段一旦漂开，那条跳过就会失效而且没人察觉。
-        var active = current.panes[activeIndex]
-        if let directory { active.tab.path = directory.path }
-        var panes = Array(current.panes.prefix(layout.paneCount))
-        if panes.indices.contains(activeIndex) { panes[activeIndex] = active }
-        panes.append(contentsOf: Array(repeating: active, count: layout.paneCount - panes.count))
-        let fresh = SessionWindow(layoutRaw: layout.rawValue, panes: panes,
-                                  activePaneIndex: min(activeIndex, layout.paneCount - 1))
-        workspaces.append(fresh, limit: limit, histories: grid.sessionHistories())
-        grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories)
+        let fresh = freshWorkspace(at: directory, layout: .single)
+        workspaces.append(fresh, limit: limit, histories: [])
+        grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories, forceReload: true)
         refreshWorkspaceTabs()
         focusActivePane()
         syncDeck()
         (NSApp.delegate as? AppDelegate)?.noteStateChanged()
+    }
+
+    func openWorkspaceTab(at directory: URL?, allowEvictingOldest: Bool = true) {
+        if let directory {
+            openSinglePaneWorkspaceTab(at: directory, allowEvictingOldest: allowEvictingOldest)
+        } else {
+            createNewWorkspace(layout: nil, allowEvictingOldest: allowEvictingOldest)
+        }
     }
 
     func switchWorkspace(to index: Int) {
@@ -532,8 +554,10 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     /// AppDelegate 会话恢复入口：用工作区数组重建本窗口
     func restoreWorkspaces(_ ws: SessionWorkspaces) {
         guard !ws.workspaces.isEmpty else { return }
+        suppressWorkspaceSync = true
         workspaces = WorkspaceManager(states: ws.workspaces, activeIndex: ws.activeWorkspace)
-        grid.restoreSession(workspaces.activeState)
+        grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories, forceReload: true)
+        suppressWorkspaceSync = false
         deck.updateWorkspaces(titles: workspaces.titles(), toolTips: workspaces.toolTips(), active: workspaces.activeIndex)
         syncDeck()
     }

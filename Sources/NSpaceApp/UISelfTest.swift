@@ -2181,7 +2181,7 @@ enum UISelfTest {
         guard assertSandboxed(box) else { return }
         defer { try? fs.removeItem(at: box) }
 
-        // 用双栏让"每个窗格都继承"有意义
+        // 用双栏让"旧工作区非默认布局/非默认窗格状态"有意义
         wc.grid.apply(layout: .dualH)
         try? await Task.sleep(for: .milliseconds(250))
         let p0 = wc.grid.visiblePanes[0], p1 = wc.grid.visiblePanes[1]
@@ -2190,27 +2190,115 @@ enum UISelfTest {
             p.navigate(to: box)
         }
         _ = await pollFS { p0.activeTab.model.items.count == 3 && p1.activeTab.model.items.count == 3 }
-        // 两个窗格设成**不同**的非默认排序：单靠一个"全局默认"抄不出这两组值
         let hiddenDefault = Preferences.showHiddenByDefault
         p0.uiTestSetSort(key: "dateModified", ascending: false); p0.uiTestSetIncludeHidden(!hiddenDefault)
         p1.uiTestSetSort(key: "size", ascending: true)
         wc.grid.setActivePane(0)
         try? await Task.sleep(for: .milliseconds(200))
 
-        // ── I-70：⌘T 走真实菜单键等价物 ──
         let wsBefore = wc.workspaces.count
+        let oldActive = wc.workspaces.activeIndex
+        let home = fs.homeDirectoryForCurrentUser
+        func oldWorkspaceUnchanged() -> Bool {
+            let before = wc.workspaces.activeIndex
+            wc.switchWorkspace(to: oldActive)
+            defer { if before != oldActive { wc.switchWorkspace(to: before) } }
+            let panes = wc.grid.visiblePanes
+            guard wc.grid.layout == .dualH, panes.count == 2 else { return false }
+            return samePath(panes[0].uiTestCurrentURL, box) && samePath(panes[1].uiTestCurrentURL, box)
+                && panes[0].uiTestModelSort.key == "dateModified" && panes[0].uiTestModelSort.ascending == false
+                && panes[0].activeTab.model.includeHidden == !hiddenDefault
+                && panes[1].uiTestModelSort.key == "size" && panes[1].uiTestModelSort.ascending == true
+        }
+        func freshWorkspaceOK(layout expected: PaneLayout) -> Bool {
+            let panes = wc.grid.visiblePanes
+            return wc.grid.layout == expected && panes.count == expected.paneCount
+                && panes.allSatisfy { samePath($0.uiTestCurrentURL, home) }
+                && panes.allSatisfy { $0.backHistory.isEmpty && $0.forwardHistory.isEmpty }
+        }
+        func closeExtraWorkspaces() {
+            while wc.workspaceCount > wsBefore {
+                wc.switchWorkspace(to: oldActive)
+                wc.closeWorkspace(at: wc.workspaceCount - 1)
+            }
+            wc.switchWorkspace(to: oldActive)
+        }
+
+        // ── M08 / I-70：⌘T 与加号创建独立工作区（默认布局、全部在主目录、无旧历史）──
         let press = pressMenuShortcut("t", mods: [.command], window: window)
         _ = await pollFS { wc.workspaces.count == wsBefore + 1 }
-        try? await Task.sleep(for: .milliseconds(400))
-        let n0 = wc.grid.visiblePanes.count > 0 ? wc.grid.visiblePanes[0] : nil
-        let n1 = wc.grid.visiblePanes.count > 1 ? wc.grid.visiblePanes[1] : nil
-        let s0 = n0?.uiTestModelSort, s1 = n1?.uiTestModelSort
-        let layoutIsDefault = PaneLayout(rawValue: Preferences.defaultLayoutRaw).map { wc.grid.layout == $0 } ?? true
-        let inherited = s0?.key == "dateModified" && s0?.ascending == false
-            && n0?.activeTab.model.includeHidden == !hiddenDefault
-            && s1?.key == "size" && s1?.ascending == true
-        record(press.found && press.delivered && wc.workspaces.count == wsBefore + 1 && layoutIsDefault && inherited,
-               "I-70 ⌘T 新工作区继承窗格内容并采用默认布局（菜单有⌘T项=\(press.found) 经响应链送达=\(press.delivered) 工作区 \(wsBefore)→\(wc.workspaces.count) 布局取默认=\(layoutIsDefault) 左 \(s0.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil") 隐藏=\(n0?.activeTab.model.includeHidden ?? false)(默认 \(hiddenDefault)) 右 \(s1.map { "\($0.key)/\($0.ascending ? "asc" : "desc")" } ?? "nil")）")
+        try? await Task.sleep(for: .milliseconds(300))
+        let defaultLayout = PaneLayout(rawValue: Preferences.defaultLayoutRaw)
+        let menuFresh = defaultLayout.map { freshWorkspaceOK(layout: $0) } ?? true
+        let oldAfterMenu = oldWorkspaceUnchanged()
+        closeExtraWorkspaces()
+        record(press.found && press.delivered && wc.workspaces.count == wsBefore && menuFresh && oldAfterMenu,
+               "I-70 ⌘T 新工作区独立于原工作区：默认布局、全部在用户主目录、无旧浏览历史（菜单=\(press.found)/\(press.delivered) 新工作区=\(menuFresh) 原工作区未变=\(oldAfterMenu)）")
+
+        wc.deckNewWorkspace()
+        try? await Task.sleep(for: .milliseconds(250))
+        let plusCount = wc.workspaces.count
+        let plusFresh = defaultLayout.map { freshWorkspaceOK(layout: $0) } ?? true
+        let oldAfterPlus = oldWorkspaceUnchanged()
+        closeExtraWorkspaces()
+        record(plusCount == wsBefore + 1 && plusFresh && oldAfterPlus,
+               "M08 加号新工作区独立于原工作区：默认布局、全部在用户主目录、无旧浏览历史（新工作区=\(plusFresh) 原工作区未变=\(oldAfterPlus)）")
+
+        for layout in [PaneLayout.single, .quad] {
+            wc.uiTestNewWorkspaceTab(defaultLayout: layout)
+            try? await Task.sleep(for: .milliseconds(200))
+            let ok = freshWorkspaceOK(layout: layout) && oldWorkspaceUnchanged()
+            closeExtraWorkspaces()
+            record(ok, "M08 默认布局 \(layout) 新建工作区全开在用户主目录且不改原工作区（ok=\(ok)）")
+        }
+
+        // ── M09：侧栏指定目录单窗格；复制/关闭重开保留原布局与窗格状态，原工作区不变 ──
+        wc.openSinglePaneWorkspaceTab(at: box)
+        try? await Task.sleep(for: .milliseconds(250))
+        let singleOK = wc.grid.layout == .single && wc.grid.visiblePanes.count == 1
+            && samePath(wc.grid.activePane.uiTestCurrentURL, box)
+            && wc.grid.activePane.backHistory.isEmpty && wc.grid.activePane.forwardHistory.isEmpty
+            && oldWorkspaceUnchanged()
+        record(singleOK, "M09 侧栏指定目录新开单窗格工作区（ok=\(singleOK)）")
+
+        let sp = wc.grid.activePane
+        sp.uiTestSetSort(key: "size", ascending: false)
+        sp.uiTestSetIncludeHidden(true)
+        sp.setViewMode(.icons)
+        try? await Task.sleep(for: .milliseconds(200))
+        let singleIndex = wc.workspaces.activeIndex
+        wc.duplicateWorkspace(at: singleIndex)
+        try? await Task.sleep(for: .milliseconds(250))
+        func singleStateOK() -> Bool {
+            let pane = wc.grid.activePane
+            return wc.grid.layout == .single && wc.grid.visiblePanes.count == 1
+                && samePath(pane.uiTestCurrentURL, box)
+                && pane.uiTestModelSort.key == "size" && pane.uiTestModelSort.ascending == false
+                && pane.activeTab.model.includeHidden && pane.activeTab.viewMode == .icons
+        }
+        let dupState = singleStateOK()
+        let dupCount = wc.workspaceCount
+        wc.switchWorkspace(to: singleIndex)
+        try? await Task.sleep(for: .milliseconds(150))
+        let originalSingleOK = singleStateOK()
+        let dupIndex = wc.workspaces.activeIndex
+        wc.switchWorkspace(to: dupIndex == singleIndex ? max(0, dupCount - 1) : dupIndex)
+        try? await Task.sleep(for: .milliseconds(150))
+        wc.closeActiveWorkspace(nil)
+        try? await Task.sleep(for: .milliseconds(150))
+        let closedCount = wc.workspaceCount
+        wc.reopenClosedWorkspaceTab(nil)
+        try? await Task.sleep(for: .milliseconds(200))
+        let reopenState = singleStateOK()
+        let reopenCount = wc.workspaceCount
+        let oldAfterDup = oldWorkspaceUnchanged()
+        closeExtraWorkspaces()
+        record(dupState && originalSingleOK && reopenState && oldAfterDup,
+               "M09 复制/关闭重开保留原布局、路径与窗格状态且原工作区不变（复制=\(dupState) 原单窗格=\(originalSingleOK) 重开=\(reopenState) 原工作区=\(oldAfterDup) 数量 \(dupCount)→\(closedCount)→\(reopenCount)）")
+
+        // I-72 需要两个工作区可点：保留一个新建的独立标签
+        wc.uiTestNewWorkspaceTab(defaultLayout: .single)
+        try? await Task.sleep(for: .milliseconds(150))
 
         // ── I-72：工作区标签条——点文字能切、整行高度可点 ──
         let bar = wc.deck.workspaceTabBar
@@ -2253,7 +2341,6 @@ enum UISelfTest {
         while wc.workspaces.count > wsBefore { wc.closeWorkspace(at: wc.workspaces.count - 1) }
         try? await Task.sleep(for: .milliseconds(200))
         wc.grid.apply(layout: .single)
-        let home = fs.homeDirectoryForCurrentUser
         let hp = wc.grid.activePane
         hp.uiTestSetIncludeHidden(hiddenDefault); hp.uiTestSetSort(key: "name", ascending: true)
         hp.navigate(to: home)
@@ -4275,19 +4362,22 @@ enum UISelfTest {
             let start: PaneLayout = expected == .single ? .dualH : .single
             wc.grid.apply(layout: start)
             try? await Task.sleep(for: .milliseconds(250))
-            let anchor = wc.grid.activePane.activeTab.browser.current
+            let panesBefore = wc.grid.visiblePanes.map(\.uiTestCurrentURL)
             wc.newWorkspaceTab(nil)
             try? await Task.sleep(for: .milliseconds(250))
             let got = wc.grid.layout
             let count = wc.grid.visiblePanes.count
-            let placed = expected == .single
-                || wc.grid.visiblePanes.allSatisfy { samePath($0.activeTab.browser.current, anchor) }
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let placed = wc.grid.visiblePanes.allSatisfy { samePath($0.uiTestCurrentURL, home) }
+            let freshHistory = wc.grid.visiblePanes.allSatisfy { $0.backHistory.isEmpty && $0.forwardHistory.isEmpty }
             wc.closeActiveWorkspace(nil)
             try? await Task.sleep(for: .milliseconds(250))
+            let panesAfter = wc.grid.visiblePanes.map(\.uiTestCurrentURL)
             let kept = wc.workspaces.activeIndex == wsActiveBefore
                 && wc.grid.layout == start && wc.grid.visiblePanes.count == start.paneCount
-            record(got == expected && count == expected.paneCount && placed && kept,
-                   "I-80 ⌘T 新工作区采用默认布局（起点 \(start) → 实得 \(got)，期望 \(expected)；窗格 \(count) 个，位置一致=\(placed)；原工作区未变=\(kept)）")
+                && zip(panesBefore, panesAfter).allSatisfy { samePath($0, $1) }
+            record(got == expected && count == expected.paneCount && placed && freshHistory && kept,
+                   "I-80 ⌘T 新工作区采用默认布局且全在主目录无旧历史（起点 \(start) → 实得 \(got)，期望 \(expected)；窗格 \(count) 个，全主目录=\(placed)，无历史=\(freshHistory)；原工作区未变=\(kept)）")
         } else {
             record(true, "I-80 ⌘T 新工作区采用默认布局（本机存的默认布局不是有效布局，跳过）")
         }

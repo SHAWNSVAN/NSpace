@@ -51,6 +51,7 @@ final class PaneGridController: NSViewController {
     private var pool: [PaneViewController] = []
     private(set) var activePaneIndex = 0
     private let initialDirectory: URL
+    private var isRestoringSession = false
 
     /// 文件操作桥（由 MainWindowController 注入后下传各窗格）
     var coordinator: FileOpsCoordinator? {
@@ -114,11 +115,11 @@ final class PaneGridController: NSViewController {
                 self.setActivePane(i, focusContent: false)
             }
             pane.onLocationChange = { [weak self, weak pane] url in
-                guard let self, let pane else { return }
+                guard let self, let pane, !self.isRestoringSession else { return }
                 if pane === self.activePane { self.onActiveLocationChange?(url) }
             }
             pane.onStatusChange = { [weak self, weak pane] in
-                guard let self, let pane else { return }
+                guard let self, let pane, !self.isRestoringSession else { return }
                 if pane === self.activePane { self.onActiveStatusChange?() }
             }
             addChild(pane)
@@ -227,7 +228,7 @@ final class PaneGridController: NSViewController {
         }
         // 同窗格点击：不重推位置/状态。窗格内选中变化本就经 pane.onStatusChange 更新甲板，
         // 此处再推一次是"改选中前的旧值" → 双刷卡顿（I-33）；跨窗格切换才需要这一推。
-        guard !sameAsActive else { return }
+        guard !sameAsActive, !isRestoringSession else { return }
         onActiveLocationChange?(activePane.activeTab.browser.current)
         onActiveStatusChange?()
     }
@@ -301,22 +302,26 @@ final class PaneGridController: NSViewController {
         visiblePanes.map { $0.browserHistorySnapshot() }
     }
 
-    func restoreSession(_ w: SessionWindow, histories: [(back: [URL], forward: [URL])] = []) {
+    func restoreSession(_ w: SessionWindow,
+                        histories: [(back: [URL], forward: [URL])] = [],
+                        forceReload: Bool = false) {
         _ = view  // 先强制 loadView（窗格池就位）
+        isRestoringSession = true
         if let l = PaneLayout(rawValue: w.layoutRaw) { apply(layout: l) }
         for (i, (pane, sp)) in zip(visiblePanes, w.panes).enumerated() {
-            // 目标态与窗格现态**逐字段相同** → 不重建：保住浏览历史 / 选中 / 滚动位置。
-            // 「新建工作区 = 复制当前工作区」会拿现态原样造快照，只有活动窗格可能换路径；
-            // 无条件 installTab 会把用户根本没碰的那些窗格连 BrowserState 一起换新——
-            // 切回去 ⌘[ 后退失灵、选中消失、列表滚回顶部。外部打开默认走这条，每次都中。
-            if pane.sessionPane() != sp {
+            if forceReload || pane.sessionPane() != sp {
                 pane.restoreSession(sp)
             }
             if histories.indices.contains(i) {
                 pane.restoreBrowserHistory(back: histories[i].back, forward: histories[i].forward)
+            } else {
+                pane.restoreBrowserHistory(back: [], forward: [])
             }
         }
         setActivePane(min(max(0, w.activePaneIndex), layout.paneCount - 1))
+        isRestoringSession = false
+        onActiveLocationChange?(activePane.activeTab.browser.current)
+        onActiveStatusChange?()
     }
 
     // MARK: 菜单命令
