@@ -181,6 +181,9 @@ enum UISelfTest {
             // 铁律：只动自建 nspace-uitest-m26-* 夹具（assertSandboxed 守卫）；6 文件造 3 个不同年月。
             await runGroupingScenario(wc: wc, window: window)
 
+            // ── 场景 M01-M03：列表空白清选（真实选区/计数/命令目标/双窗格/双击空白）──────
+            await runListBlankSelectionScenario(wc: wc, window: window)
+
             // ── 场景 M29：相对时间纯逻辑（6 桶 keyTitle 落位 + 日期列本年隐年/非本年显年）──────
             runRelativeTimeUnit()
 
@@ -3132,6 +3135,135 @@ enum UISelfTest {
         listVC.tableView.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
         listVC.select(urls: [])
         pane.navigate(to: fs.homeDirectoryForCurrentUser)
+        try? await Task.sleep(for: .milliseconds(200))
+        if assertSandboxed(box) { try? fs.removeItem(at: box) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private static func runListBlankSelectionScenario(wc: MainWindowController, window: NSWindow) async {
+        let fs = FileManager.default
+        let box = fs.temporaryDirectory
+            .appendingPathComponent("nspace-uitest-blanklist-\(UUID().uuidString)")
+            .resolvingSymlinksInPath()
+        guard assertSandboxed(box) else {
+            record(false, "沙箱守卫[M01-M03]: 列表空白清选夹具在自建临时目录内")
+            return
+        }
+        record(true, "沙箱守卫[M01-M03]: 列表空白清选夹具在自建临时目录内")
+        let fileA = box.appendingPathComponent("a.txt")
+        let fileB = box.appendingPathComponent("b.txt")
+        let sub = box.appendingPathComponent("sub")
+        try? fs.createDirectory(at: sub, withIntermediateDirectories: true)
+        try? Data("a".utf8).write(to: fileA)
+        try? Data("b".utf8).write(to: fileB)
+
+        let layoutWas = wc.grid.layout
+        wc.grid.apply(layout: .single)
+        let pane = wc.grid.activePane
+        pane.setViewMode(.list)
+        pane.navigate(to: box)
+        _ = await pollFS { samePath(pane.uiTestCurrentURL, box) && pane.activeTab.model.items.count >= 3 }
+        try? await Task.sleep(for: .milliseconds(150))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let listVC = pane.activeTab.listVC
+
+        func cleared() -> Bool {
+            listVC.uiTestRawSelectionCount == 0
+                && pane.currentSelectionCount == 0
+                && listVC.selectedURLs.isEmpty
+                && !pane.uiTestRefreshAndSelectionPillVisible()
+        }
+
+        listVC.uiTestSelect(urls: [fileA])
+        let singleBefore = listVC.uiTestRawSelectionCount
+        let singlePill = pane.uiTestRefreshAndSelectionPillVisible()
+        let singleClicked = listVC.uiTestClickBlank()
+        let singleCleared = cleared()
+        record(singleBefore == 1 && singlePill && singleClicked && singleCleared,
+               "M01 列表单选文件点空白：真实选区与计数归零、命令无旧目标（前\(singleBefore) 药丸\(singlePill) 点击\(singleClicked) 清空\(singleCleared)）")
+
+        let emptyClicked = listVC.uiTestClickBlank()
+        record(emptyClicked && cleared(),
+               "M01 列表空选再点空白仍为空（点击\(emptyClicked) 清空\(cleared())）")
+
+        listVC.uiTestSelect(urls: [fileA, fileB])
+        let multiBefore = listVC.uiTestRawSelectionCount
+        let multiClicked = listVC.uiTestClickBlank()
+        let multiCleared = cleared()
+        record(multiBefore == 2 && multiClicked && multiCleared,
+               "M01 列表多选点空白：真实选区与计数归零（前\(multiBefore) 点击\(multiClicked) 清空\(multiCleared)）")
+
+        listVC.uiTestSelect(urls: [sub])
+        let dirBefore = listVC.uiTestRawSelectionCount
+        let dirClicked = listVC.uiTestClickBlank()
+        let dirCleared = cleared()
+        record(dirBefore == 1 && dirClicked && dirCleared,
+               "M01 列表选目录点空白：真实选区与计数归零（前\(dirBefore) 点击\(dirClicked) 清空\(dirCleared)）")
+
+        listVC.uiTestSelect(urls: [fileA])
+        let selectedRow = listVC.tableView.selectedRow
+        _ = listVC.uiTestClickBlank()
+        try? await Task.sleep(for: .milliseconds(Int(NSEvent.doubleClickInterval * 1000) + 150))
+        let renameLeak = listVC.isEditingName
+        listVC.tableView.dragInitiated = false
+        let writer = listVC.tableView(listVC.tableView, pasteboardWriterForRow: max(0, selectedRow))
+        let dragOK = writer != nil && listVC.tableView.dragInitiated
+        let blankGateOK = FocusReportingTableView.isBlankClick(row: -1)
+            && !FocusReportingTableView.isBlankClick(row: max(0, selectedRow))
+        record(!renameLeak && dragOK && blankGateOK,
+               "M03 列表点空白不误触重命名、不破坏拖拽起手、行内点击不判空白（重命名\(renameLeak) 拖拽\(dragOK) 行判定\(blankGateOK)）")
+
+        pane.navigate(to: sub)
+        _ = await pollFS { samePath(pane.uiTestCurrentURL, sub) }
+        try? await Task.sleep(for: .milliseconds(200))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let doublePref = Preferences.doubleClickBlank
+        let doubleClicked = listVC.uiTestClickBlank(clickCount: 2)
+        try? await Task.sleep(for: .milliseconds(250))
+        let doubleExpected = doublePref ? box : sub
+        record(doubleClicked && samePath(pane.uiTestCurrentURL, doubleExpected),
+               "M03 列表双击空白遵循既有上层行为（偏好\(doublePref) 点击\(doubleClicked) 当前\(pane.uiTestCurrentURL.lastPathComponent)）")
+
+        wc.grid.apply(layout: .dualH)
+        try? await Task.sleep(for: .milliseconds(350))
+        let panes = wc.grid.visiblePanes
+        if panes.count >= 2 {
+            let paneA = panes[0]
+            let paneB = panes[1]
+            paneA.setViewMode(.list)
+            paneB.setViewMode(.list)
+            paneA.navigate(to: box)
+            paneB.navigate(to: box)
+            _ = await pollFS {
+                paneA.activeTab.model.items.count >= 3 && paneB.activeTab.model.items.count >= 3
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            window.contentView?.layoutSubtreeIfNeeded()
+            wc.grid.setActivePane(0)
+            paneA.activeTab.listVC.uiTestSelect(urls: [fileA])
+            paneB.activeTab.listVC.uiTestSelect(urls: [fileB])
+            try? await Task.sleep(for: .milliseconds(100))
+            let aBefore = paneA.activeTab.listVC.selectedURLs
+            let bBefore = paneB.activeTab.listVC.selectedURLs
+            let clickedB = paneB.activeTab.listVC.uiTestClickBlank()
+            try? await Task.sleep(for: .milliseconds(100))
+            let aAfter = paneA.activeTab.listVC.selectedURLs
+            let bAfter = paneB.activeTab.listVC.selectedURLs
+            let activeB = wc.grid.activePane === paneB
+            let focusB = (window.firstResponder as? NSView)?.isDescendant(of: paneB.view) ?? false
+            let keptA = aBefore.count == 1 && aAfter.count == 1 && samePath(aAfter[0], fileA)
+            record(clickedB && keptA && bBefore.count == 1 && bAfter.isEmpty && activeB && focusB,
+                   "M02 点另一窗格空白：原窗格选区保留、本窗格清空、焦点与命令归点击窗格（点击\(clickedB) A保留\(keptA) B清空\(bAfter.isEmpty) 活动\(activeB) 焦点\(focusB)）")
+        } else {
+            record(false, "M02 双窗格布局未生成两个可见窗格")
+        }
+
+        wc.grid.apply(layout: layoutWas)
+        try? await Task.sleep(for: .milliseconds(250))
+        let active = wc.grid.activePane
+        active.setViewMode(.list)
+        active.activeTab.listVC.uiTestSelect(urls: [])
+        active.navigate(to: fs.homeDirectoryForCurrentUser)
         try? await Task.sleep(for: .milliseconds(200))
         if assertSandboxed(box) { try? fs.removeItem(at: box) }
         window.makeKeyAndOrderFront(nil)

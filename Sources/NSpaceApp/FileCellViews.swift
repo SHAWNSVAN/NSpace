@@ -29,6 +29,8 @@ final class FocusReportingTableView: NSTableView {
     var isGroupRowProvider: ((Int) -> Bool)?
     /// 组头行点击（M26）
     var onGroupRowClick: ((Int) -> Void)?
+    /// 双击空白区（列表：按偏好前往上层文件夹）
+    var onBlankDoubleClick: (() -> Void)?
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
         onDragExited?()
@@ -81,6 +83,9 @@ final class FocusReportingTableView: NSTableView {
             && rowIsSelected
     }
 
+    /// 行外空白（末行下方/留白）才清选；行内空白仍由表格选择该行
+    static func isBlankClick(row: Int) -> Bool { row < 0 }
+
     override func mouseDown(with event: NSEvent) {
         let wasPaneActive = isPaneActiveProvider?() ?? true
         onInteract?()
@@ -89,6 +94,14 @@ final class FocusReportingTableView: NSTableView {
         let col = self.column(at: point)
         let isGroup = row >= 0 && isGroupRowProvider?(row) == true
         if isGroup { return }
+
+        if Self.isBlankClick(row: row) {
+            cancelPendingRename()
+            window?.makeFirstResponder(self)
+            if !selectedRowIndexes.isEmpty { deselectAll(nil) }
+            if event.clickCount >= 2 { onBlankDoubleClick?() }
+            return
+        }
 
         if Self.shouldPreemptCollapse(clickedRow: row, modifiers: event.modifierFlags,
                                       clickCount: event.clickCount,
@@ -408,6 +421,20 @@ final class TextCellView: NSTableCellView {
 final class BlankAreaScrollView: NSScrollView {
     /// 空白区右键 → 目录级菜单（由 FileListViewController 提供，与 clickedRow: -1 同一份）
     var onBlankMenu: (() -> NSMenu?)?
+    /// 空白区左键（末行下方/底部留白）：清所在窗格选区并聚焦
+    var onBlankClick: (() -> Void)?
+    var onBlankDoubleClick: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        if hit === self || hit is NSClipView { return self }
+        return hit
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onBlankClick?()
+        if event.clickCount >= 2 { onBlankDoubleClick?() }
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         onBlankMenu?() ?? super.menu(for: event)

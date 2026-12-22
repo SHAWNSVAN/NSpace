@@ -96,6 +96,7 @@ final class FileListViewController: NSViewController, FilePaneContent, FilePaneE
 
     override func loadView() {
         tableView.onInteract = { [weak self] in self?.onInteract?() }
+        tableView.onBlankDoubleClick = { [weak self] in self?.handleBlankDoubleClick() }
         tableView.menuProvider = { [weak self] row in self?.buildMenu(clickedRow: row) }
         tableView.onReturn = { [weak self] in self?.beginRenameSelected() }
         // 单击已选中项 → 重命名（用户报告：只有 Enter 能触发）。谓词与延迟在表视图里，
@@ -150,6 +151,8 @@ final class FileListViewController: NSViewController, FilePaneContent, FilePaneE
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Self.blankTailHeight, right: 0)
         scrollView.onBlankMenu = { [weak self] in self?.buildMenu(clickedRow: -1) }
+        scrollView.onBlankClick = { [weak self] in self?.handleBlankClick() }
+        scrollView.onBlankDoubleClick = { [weak self] in self?.handleBlankDoubleClick() }
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
@@ -589,6 +592,16 @@ final class FileListViewController: NSViewController, FilePaneContent, FilePaneE
             coordinator?.recordAccess(item.url)   // M28：打开文件 = 一次使用记账
             NSWorkspace.shared.open(item.url)
         }
+    }
+
+    private func handleBlankClick() {
+        onInteract?()
+        view.window?.makeFirstResponder(tableView)
+        if !tableView.selectedRowIndexes.isEmpty { tableView.deselectAll(nil) }
+    }
+
+    private func handleBlankDoubleClick() {
+        if Preferences.doubleClickBlank { goUp() }
     }
 
     /// 前往上层文件夹（双击空白 / Backspace=up 共用；已在根目录则不动）
@@ -1158,6 +1171,27 @@ extension FileListViewController {
     /// 分组是否生效（偏好开 + 日期排序键）
     var uiTestGroupingActive: Bool { groupingActive }
     /// 走表视图**真实** mouseDown 分支点组头（不复刻判定：接线断了这条才会红）
+    /// 走真实窗口事件路由点末行下方空白（hitTest → mouseDown，不走清选捷径）
+    @discardableResult
+    func uiTestClickBlank(clickCount: Int = 1) -> Bool {
+        view.layoutSubtreeIfNeeded()
+        guard let window = view.window else { return false }
+        let rows = tableView.numberOfRows
+        let y = rows > 0 ? tableView.rect(ofRow: rows - 1).maxY + 4 : 4
+        let loc = tableView.convert(NSPoint(x: tableView.bounds.midX, y: y), to: nil)
+        guard tableView.row(at: tableView.convert(loc, from: nil)) < 0 else { return false }
+        let t = ProcessInfo.processInfo.systemUptime
+        guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [],
+                                            timestamp: t, windowNumber: window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: clickCount, pressure: 1),
+              let up = NSEvent.mouseEvent(with: .leftMouseUp, location: loc, modifierFlags: [],
+                                          timestamp: t + 0.05, windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: clickCount, pressure: 0) else { return false }
+        window.sendEvent(down)
+        window.sendEvent(up)
+        return true
+    }
+
     func uiTestClickGroupRowRaw(_ row: Int) {
         let rect = tableView.rect(ofRow: row)
         guard let win = view.window,
