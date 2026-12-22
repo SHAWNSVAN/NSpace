@@ -2438,9 +2438,9 @@ enum UISelfTest {
         }
 
         // ── M05：三标签依次使用 A、C、B，点 B 的 × 回 C；关后台 A 不改变当前身份 ──
-        wc.openWorkspaceTab(at: dirs["wsA"]); await settle()
-        wc.openWorkspaceTab(at: dirs["wsC"]); await settle()
-        wc.openWorkspaceTab(at: dirs["wsB"]); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsA"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsC"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsB"]!); await settle()
         for key in ["wsA", "wsC", "wsB"] {
             guard let idx = indexOf(dirs[key]!) else {
                 record(false, "M05 找不到工作区 \(key)")
@@ -2484,7 +2484,7 @@ enum UISelfTest {
                "M05 关闭后台 A 不打断当前身份 C（命中视图=\(hitA) 关闭=\(backgroundKeepsIdentity) 活跃=\(activePath())）")
 
         // ── M06：右键关闭、⇧⌘T 恢复、多标签 ⌘W ──
-        wc.openWorkspaceTab(at: dirs["wsD"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsD"]!); await settle()
         guard let idxCBack = indexOf(dirs["wsC"]!), let idxD = indexOf(dirs["wsD"]!) else {
             record(false, "M06 找不到 wsC/wsD 标签")
             return
@@ -2519,10 +2519,10 @@ enum UISelfTest {
                "M06 多标签 ⌘W 关闭活动工作区且窗口仍在（菜单命中=\(closePress.found) 送达=\(closePress.delivered) 关闭=\(closedByW) 数量 \(countBeforeW)→\(wc.workspaceCount)）")
 
         // ── M07：滚动后点 × 只关目标一次；点标签正文仍可切换 ──
-        wc.openWorkspaceTab(at: dirs["wsE"]!); await settle()
-        wc.openWorkspaceTab(at: dirs["wsF"]!); await settle()
-        wc.openWorkspaceTab(at: dirs["wsG"]!); await settle()
-        wc.openWorkspaceTab(at: dirs["wsH"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsE"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsF"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsG"]!); await settle()
+        wc.openSinglePaneWorkspaceTab(at: dirs["wsH"]!); await settle()
         guard let idxG = indexOf(dirs["wsG"]!) else {
             record(false, "M07 找不到 wsG")
             return
@@ -3987,13 +3987,20 @@ enum UISelfTest {
         try? Data("a".utf8).write(to: f1)
         try? Data("b".utf8).write(to: f2)
 
-        // ① 非活动窗格的选中必须活下来（双栏：右窗格选中一个文件，再从外部打开到左窗格）
+        // ① 原多窗格工作区不被外部定位破坏：新契约下外部定位不命中多窗格工作区，
+        // 会新开单窗格工作区；原多窗格工作区必须仍在，切回后非活动窗格仍是原对象且选中未清空。
         let layout0 = wc.grid.layout
         wc.grid.apply(layout: .dualH)
         try? await Task.sleep(for: .milliseconds(300))
+        let originalIndex = wc.workspaces.activeIndex
+        let originalPath = wc.uiTestWorkspacePaths.indices.contains(originalIndex)
+            ? wc.uiTestWorkspacePaths[originalIndex] : ""
+        let wsBeforeOther = wc.workspaceCount
         let other = wc.grid.visiblePanes.count > 1 ? wc.grid.visiblePanes[1] : nil
         var otherKept = false
         var otherSelBefore: [URL] = []
+        var openedNewSingle = false
+        var originalStillExists = false
         if let other {
             other.setViewMode(.list)
             other.navigate(to: box)
@@ -4004,16 +4011,26 @@ enum UISelfTest {
             wc.grid.setActivePane(0)
             try? await Task.sleep(for: .milliseconds(150))
             delegate.application(NSApp, open: [box])
-            _ = await pollFS { wc.workspaceCount > ws0 }
+            _ = await pollFS { wc.workspaceCount > wsBeforeOther }
             try? await Task.sleep(for: .milliseconds(400))
-            // 同一个窗格对象仍在、且选中没被清空 —— 证明它没有被重建
-            let now = wc.grid.visiblePanes.count > 1 ? wc.grid.visiblePanes[1] : nil
-            otherKept = now === other && !otherSelBefore.isEmpty
+            openedNewSingle = wc.workspaceCount == wsBeforeOther + 1
+                && wc.workspaces.activeIndex != originalIndex
+                && wc.grid.layout == .single
+            let paths = wc.uiTestWorkspacePaths
+            originalStillExists = paths.indices.contains(originalIndex)
+                && paths[originalIndex] == originalPath
+            // 切回原多窗格工作区：同一个窗格对象仍在、且选中没被清空 —— 证明它没有被重建
+            wc.switchWorkspace(to: originalIndex)
+            try? await Task.sleep(for: .milliseconds(300))
+            let now = wc.grid.layout == .dualH && wc.grid.visiblePanes.count > 1
+                ? wc.grid.visiblePanes[1] : nil
+            otherKept = openedNewSingle && originalStillExists
+                && now === other && !otherSelBefore.isEmpty
                 && now?.activeTab.listVC.selectedURLs.map(\.path) == otherSelBefore.map(\.path)
         }
         record(otherKept,
-               "I-73 外部打开不重建其余窗格：非活动窗格选中保住（选中 \(otherSelBefore.count) 项，保住=\(otherKept)）")
-        while wc.workspaceCount > ws0 { wc.closeActiveWorkspace(nil) }
+               "I-73 外部打开不重建其余窗格：非活动窗格选中保住（新单窗格=\(openedNewSingle) 原工作区仍在=\(originalStillExists) 选中 \(otherSelBefore.count) 项，保住=\(otherKept)）")
+        while wc.workspaceCount > wsBeforeOther { wc.closeWorkspace(at: wc.workspaceCount - 1) }
         wc.grid.apply(layout: layout0)
         try? await Task.sleep(for: .milliseconds(250))
 
