@@ -38,7 +38,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
 
     init(kernel: OperationKernel, frecencyStore: FrecencyStore? = nil,
          trashLedger: TrashLedger? = nil,
-         initialDirectory: URL, select: URL? = nil) {
+         initialDirectory: URL, select: URL? = nil, layoutOverride: PaneLayout? = nil) {
         self.kernel = kernel
         self.grid = PaneGridController(initialDirectory: initialDirectory)
         self.coordinator = FileOpsCoordinator(kernel: kernel, grid: grid)
@@ -134,7 +134,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
             if r.width >= 600, r.height >= 400 { window.setFrame(r, display: false) }
         }
         // 外部化默认布局（新窗口/新工作区生效；会话恢复会覆盖）
-        if let l = PaneLayout(rawValue: Preferences.defaultLayoutRaw), l != grid.layout {
+        if let l = layoutOverride ?? PaneLayout(rawValue: Preferences.defaultLayoutRaw), l != grid.layout {
             grid.apply(layout: l)
         }
         savedSidebarWidth = {
@@ -205,7 +205,7 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     var sidebarColumnFrame: NSRect { sidebarWrap.frame }
     var contentColumnFrame: NSRect { contentColumn.frame }
     var workspaceCount: Int { workspaces.count }
-    /// 自测通道（I-73）：工作区标题按序——验"到上限时外部打开没把最老那个顶掉"，
+    /// 自测通道（M12）：工作区标题按序——验"满额外部打开没把最老那个顶掉"，
     /// 光数个数不够（顶掉最老再追加一个，个数是不变的）。
     var uiTestWorkspaceTitles: [String] { workspaces.titles() }
     /// 自测通道：各工作区第一个窗格路径（验关闭/切换后的标签身份）
@@ -381,11 +381,11 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     }
 
     @objc func newWorkspaceTab(_ sender: Any?) {
-        createNewWorkspace(layout: nil, allowEvictingOldest: true)
+        createNewWorkspace(layout: nil)
     }
 
     func uiTestNewWorkspaceTab(defaultLayout: PaneLayout) {
-        createNewWorkspace(layout: defaultLayout, allowEvictingOldest: true)
+        createNewWorkspace(layout: defaultLayout)
     }
 
     private func resolvedDefaultLayout() -> PaneLayout {
@@ -402,14 +402,12 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         return SessionWindow(layoutRaw: layout.rawValue, panes: panes, activePaneIndex: 0)
     }
 
-    private func createNewWorkspace(layout: PaneLayout?, allowEvictingOldest: Bool) {
+    private func createNewWorkspace(layout: PaneLayout?) {
         snapshotIntoActive()
         let target = layout ?? resolvedDefaultLayout()
         let home = FileManager.default.homeDirectoryForCurrentUser
         let fresh = freshWorkspace(at: home, layout: target)
-        let limit = Preferences.workspaceTabLimit
-        if !allowEvictingOldest, limit > 0, workspaces.count >= limit { return }
-        workspaces.append(fresh, limit: limit, histories: [])
+        workspaces.append(fresh, limit: Preferences.workspaceTabLimit, histories: [])
         grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories, forceReload: true)
         refreshWorkspaceTabs()
         focusActivePane()
@@ -417,19 +415,10 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         (NSApp.delegate as? AppDelegate)?.noteStateChanged()
     }
 
-    func openSinglePaneWorkspaceTab(at directory: URL, allowEvictingOldest: Bool = true) {
+    func openSinglePaneWorkspaceTab(at directory: URL) {
         snapshotIntoActive()
-        let limit = Preferences.workspaceTabLimit
-        if !allowEvictingOldest, limit > 0, workspaces.count >= limit {
-            grid.activePane.navigate(to: directory)
-            refreshWorkspaceTabs()
-            focusActivePane()
-            syncDeck()
-            (NSApp.delegate as? AppDelegate)?.noteStateChanged()
-            return
-        }
         let fresh = freshWorkspace(at: directory, layout: .single)
-        workspaces.append(fresh, limit: limit, histories: [])
+        workspaces.append(fresh, limit: Preferences.workspaceTabLimit, histories: [])
         grid.restoreSession(workspaces.activeState, histories: workspaces.activeHistories, forceReload: true)
         refreshWorkspaceTabs()
         focusActivePane()
@@ -450,14 +439,6 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
         if let selecting { grid.activePane.reveal(selecting) }
         focusActivePane()
         syncDeck()
-    }
-
-    func openWorkspaceTab(at directory: URL?, allowEvictingOldest: Bool = true) {
-        if let directory {
-            openSinglePaneWorkspaceTab(at: directory, allowEvictingOldest: allowEvictingOldest)
-        } else {
-            createNewWorkspace(layout: nil, allowEvictingOldest: allowEvictingOldest)
-        }
     }
 
     func switchWorkspace(to index: Int) {

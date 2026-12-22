@@ -187,7 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // nspace:// 方案（I-25 第三方集成）：nspace://open?path=… / nspace://reveal?path=…
             if url.scheme == "nspace" {
                 if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                   let path = comps.queryItems?.first(where: { $0.name == "path" })?.value {
+                   let path = comps.queryItems?.first(where: { $0.name == "path" })?.value,
+                   !path.isEmpty {
                     fileURLs.append(URL(fileURLWithPath: path))
                 }
                 continue
@@ -204,14 +205,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
     }
 
+    private func isValidExternalURL(_ url: URL) -> Bool {
+        guard !url.path.isEmpty else { return false }
+        var st = stat()
+        return FileManager.default.fileExists(atPath: url.path) || lstat(url.path, &st) == 0
+    }
+
     private func openFileURLs(_ urls: [URL]) {
+        let valid = urls.filter(isValidExternalURL)
+        guard !valid.isEmpty else { return }
         // 外部打开审计面包屑（I-28 NSFileViewer 链路诊断；单键覆盖写，量恒小）
-        if ProcessInfo.processInfo.environment["NSPACE_UITEST"] == nil, let first = urls.first {
+        if ProcessInfo.processInfo.environment["NSPACE_UITEST"] == nil, let first = valid.first {
             UserDefaults.standard.set("\(Date().timeIntervalSince1970)|\(first.path)", forKey: "debug.lastExternalOpen")
         }
         // I-60：会话还没恢复完（零窗口时刻）就落地，只会开出一个多余的新窗。先排队。
         guard sessionReady else {
-            pendingExternalOpens.append(contentsOf: urls)
+            pendingExternalOpens.append(contentsOf: valid)
             return
         }
         // 先按**父目录归并**再落地：一次「在访达中显示」常常带来同目录的好几个文件
@@ -220,12 +229,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 同目录只开一个，落点数从"文件数"降回"目录数"。
         var dirOrder: [URL] = []
         var picks: [URL: URL] = [:]     // 目录 → 该目录下第一个要选中的文件（目录自身=nil 落点）
-        for url in urls {
+        for url in valid {
             var isDir: ObjCBool = false
-            var st = stat()
-            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-                || lstat(url.path, &st) == 0
-            guard exists else { continue }
+            _ = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
             let isPackage = (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
             let isPlainDir = isDir.boolValue && !isPackage
             let directory = isPlainDir ? url : url.deletingLastPathComponent()
@@ -234,26 +240,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         for directory in dirOrder {
             let selecting = picks[directory]
-            if Preferences.externalOpenTarget != "newWindow" {
-                if let (hitWC, index) = matchingExternalWorkspace(at: directory) {
-                    hitWC.window?.makeKeyAndOrderFront(nil)
-                    hitWC.focusExternalWorkspace(at: index, selecting: selecting)
-                    NSApp.activate()
-                    continue
-                }
-                if let wc = activeMainWindowController() {
+            if Preferences.externalOpenTarget == "newWindow" {
+                openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                continue
+            }
+            if let (hitWC, index) = matchingExternalWorkspace(at: directory) {
+                hitWC.window?.makeKeyAndOrderFront(nil)
+                hitWC.focusExternalWorkspace(at: index, selecting: selecting)
+                NSApp.activate()
+                continue
+            }
+            if let wc = activeMainWindowController() {
+                let limit = Preferences.workspaceTabLimit
+                if limit > 0, wc.workspaceCount >= limit {
+                    openWindow(at: directory, selecting: selecting, layoutOverride: .single)
+                } else {
                     wc.openSinglePaneWorkspaceTab(at: directory)
                     if let selecting { wc.grid.activePane.reveal(selecting) }
                     wc.window?.makeKeyAndOrderFront(nil)
                     NSApp.activate()
-                    continue
                 }
+                continue
             }
-            if let selecting {
-                openWindow(at: directory, selecting: selecting)
-            } else {
-                openWindow(at: directory)
-            }
+            openWindow(at: directory, selecting: selecting, layoutOverride: .single)
         }
     }
 
@@ -317,10 +326,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @discardableResult
-    func openWindow(at directory: URL, selecting: URL? = nil, orderFront: Bool = true) -> MainWindowController {
+    func openWindow(at directory: URL, selecting: URL? = nil, orderFront: Bool = true,
+                    layoutOverride: PaneLayout? = nil) -> MainWindowController {
         let wc = MainWindowController(kernel: kernel, frecencyStore: frecencyStore,
                                       trashLedger: trashLedger,
-                                     initialDirectory: directory, select: selecting)
+                                     initialDirectory: directory, select: selecting,
+                                     layoutOverride: layoutOverride)
         windowControllers.append(wc)
         wc.window?.delegate = self
         if orderFront { wc.showWindow(nil) }

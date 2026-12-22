@@ -3,6 +3,7 @@ import BatchRename
 import NSpaceContracts
 import SearchEngine
 import Frecency
+import SessionStore
 
 /// UI 自测通道（NSPACE_UITEST=1 时启动后自动执行；非产品路径，环境变量门控）。
 /// 无需辅助功能/录屏权限：场景由程序化驱动，截图走自渲染（cacheDisplay），
@@ -273,6 +274,7 @@ enum UISelfTest {
             // 放在搜索之后（会开关窗口，须让搜索场景先在干净窗口态跑）；自身清理回进入前状态供场景6。
             await runExternalOpenTargetScenario(delegate: delegate)
             await runExternalLocalizationScenario(delegate: delegate)
+            await runCapacityAndRestoreScenario(delegate: delegate)
             window.makeKeyAndOrderFront(nil)
             try? await Task.sleep(for: .milliseconds(200))
 
@@ -313,6 +315,31 @@ enum UISelfTest {
             try? await Task.sleep(for: .milliseconds(400))
             let reopened = NSApp.windows.contains { $0.isVisible && $0.windowController is MainWindowController }
             record(reopened, "关最后窗口后 Dock 重开有窗")
+
+            // M12：无窗口时外部打开 → 新开单窗格窗口
+            let fs = FileManager.default
+            let m12token = String(UUID().uuidString.prefix(8))
+            let m12box = fs.temporaryDirectory.appendingPathComponent("nspace-uitest-m12-\(m12token)", isDirectory: true)
+            try? fs.createDirectory(at: m12box, withIntermediateDirectories: true)
+            record(assertSandboxed(m12box), "沙箱守卫[M12]: 无窗口夹具在自建临时目录内")
+            for w in NSApp.windows where w.windowController is MainWindowController { w.close() }
+            try? await Task.sleep(for: .milliseconds(250))
+            let winsBeforeNoWindow = NSApp.windows.filter {
+                $0.windowController is MainWindowController && $0.isVisible
+            }.count
+            delegate.application(NSApp, open: [m12box])
+            let noWindowOpened = await pollFS {
+                NSApp.windows.contains { $0.isVisible && $0.windowController is MainWindowController }
+            }
+            let newWin = NSApp.windows.compactMap { $0.windowController as? MainWindowController }
+                .first { $0.window?.isVisible == true }
+            let noWindowSingle = newWin?.grid.layout == .single && newWin?.grid.visiblePanes.count == 1
+                && samePath(newWin?.grid.activePane.uiTestCurrentURL ?? m12box, m12box)
+            record(winsBeforeNoWindow == 0 && noWindowOpened && noWindowSingle,
+                   "M12 无窗口时外部打开新开单窗格窗口（原可见窗口 \(winsBeforeNoWindow) 新窗=\(noWindowOpened) 单窗格=\(noWindowSingle)）")
+            newWin?.window?.close()
+            try? await Task.sleep(for: .milliseconds(150))
+            if assertSandboxed(m12box) { try? fs.removeItem(at: m12box) }
 
             finish()
         }
@@ -1811,6 +1838,18 @@ enum UISelfTest {
                 func mainWins() -> Int {
                     NSApp.windows.filter { $0.windowController is MainWindowController && $0.isVisible }.count
                 }
+                let invalidURL = box.appendingPathComponent("not-exist-\(UUID().uuidString)")
+                let wsInvalid0 = wc.workspaceCount
+                let winsInvalid0 = mainWins()
+                delegate.application(NSApp, open: [])
+                delegate.application(NSApp, open: [invalidURL])
+                try? await Task.sleep(for: .milliseconds(250))
+                let pendingBeforeInvalid = delegate.uiTestPendingExternalOpenCount
+                delegate.uiTestDeliverExternalOpenWhileNotReady(invalidURL)
+                let pendingAfterInvalid = delegate.uiTestPendingExternalOpenCount
+                record(wc.workspaceCount == wsInvalid0 && mainWins() == winsInvalid0
+                         && pendingAfterInvalid == pendingBeforeInvalid,
+                       "M13 空输入与无效路径不制造空标签且不进待处理队列（工作区 \(wsInvalid0)→\(wc.workspaceCount) 窗口 \(winsInvalid0)→\(mainWins()) 队列 \(pendingBeforeInvalid)→\(pendingAfterInvalid)）")
                 let before = mainWins()
                 let queuedBefore = delegate.uiTestPendingExternalOpenCount
                 // ① 会话未就绪时投递：必须只排队，一个窗都不许开
@@ -1830,6 +1869,10 @@ enum UISelfTest {
                 record(delegate.uiTestPendingExternalOpenCount == 0
                          && winsAfterFlush == before && wsAfter == wsBefore + 1,
                        "I-60 冲刷后落到现有窗口新工作区标签（窗口 \(before)→\(winsAfterFlush)，工作区 \(wsBefore)→\(wsAfter)）")
+                delegate.uiTestFlushPendingExternalOpens()
+                try? await Task.sleep(for: .milliseconds(200))
+                record(wc.workspaceCount == wsAfter && delegate.uiTestPendingExternalOpenCount == 0,
+                       "M13 恢复未就绪的有效请求完成后只处理一次（工作区 \(wsAfter)→\(wc.workspaceCount) 队列 \(delegate.uiTestPendingExternalOpenCount)）")
                 // 收尾：关掉本场景开的工作区
                 while wc.workspaceCount > wsBefore { wc.closeActiveWorkspace(nil) }
                 try? await Task.sleep(for: .milliseconds(200))
@@ -3915,12 +3958,20 @@ enum UISelfTest {
         record(mainWins() == w0 && wc.workspaceCount == ws0 + 1 && landed,
                "I-52 外部打开默认「新工作区标签」：复用现有窗口不弹新窗（窗口 \(w0)→\(mainWins())，工作区 \(ws0)→\(wc.workspaceCount)，落到目标目录=\(landed)）")
 
-        // 「新窗口」：窗口数 +1
+        // 「新窗口」：窗口数 +1，且显式新窗口偏好先于复用、新窗为单窗格
         Preferences.externalOpenTarget = "newWindow"
         let w1 = mainWins()
+        let hostWSBeforeNewWindow = wc.workspaceCount
+        let existingWCs = Set(NSApp.windows.compactMap { $0.windowController as? MainWindowController }.map(ObjectIdentifier.init))
         delegate.application(NSApp, open: [box])
         _ = await pollFS { mainWins() == w1 + 1 }
+        let newWindowSingle = NSApp.windows.compactMap { $0.windowController as? MainWindowController }
+            .first { !existingWCs.contains(ObjectIdentifier($0)) }
+            .map { $0.grid.layout == .single && samePath($0.grid.activePane.uiTestCurrentURL, box) } ?? false
+        let hostUnchanged = wc.workspaceCount == hostWSBeforeNewWindow
         record(mainWins() == w1 + 1, "I-52 外部打开「新窗口」：弹新窗（窗口 \(w1)→\(mainWins())）")
+        record(mainWins() == w1 + 1 && newWindowSingle && hostUnchanged,
+               "M12 显式新窗口偏好先于复用并新开单窗格窗口（单窗格=\(newWindowSingle) 原窗口未变=\(hostUnchanged)）")
         for w in NSApp.windows where (w.windowController is MainWindowController) && w !== hostWindow { w.close() }
         hostWindow.makeKeyAndOrderFront(nil)
         while wc.workspaceCount > ws0 { wc.closeActiveWorkspace(nil) }
@@ -3983,20 +4034,31 @@ enum UISelfTest {
         while wc.workspaceCount > ws0 { wc.closeActiveWorkspace(nil) }
         try? await Task.sleep(for: .milliseconds(200))
 
-        // ③ 到达工作区上限时，外部打开不许顶掉最老的那个（别的 App 触发的动作不该销毁用户状态）
+        // ③ 容量边界：默认模式先匹配再检查容量（满额命中仍复用）；未命中且满额则新开单窗格窗口，不顶掉最老
         let limit0 = Preferences.workspaceTabLimit
         let wsBase = wc.workspaceCount
         Preferences.workspaceTabLimit = wsBase + 1
-        wc.openWorkspaceTab(at: nil)                       // 主动 ⌘T 填到上限
+        wc.openSinglePaneWorkspaceTab(at: box)             // 达到上限且当前为同目录单窗格
         try? await Task.sleep(for: .milliseconds(300))
         let atLimit = wc.workspaceCount
         let oldestBefore = wc.uiTestWorkspaceTitles.first
+        let winsBeforeFullHit = mainWins()
         delegate.application(NSApp, open: [box])
-        try? await Task.sleep(for: .milliseconds(600))
+        try? await Task.sleep(for: .milliseconds(500))
+        let fullHitReused = wc.workspaceCount == atLimit && mainWins() == winsBeforeFullHit
+            && oldestBefore != nil && wc.uiTestWorkspaceTitles.first == oldestBefore
+        let boxMiss = box.appendingPathComponent("i73-miss", isDirectory: true)
+        try? fs.createDirectory(at: boxMiss, withIntermediateDirectories: true)
+        let winsBeforeMiss = mainWins()
+        delegate.application(NSApp, open: [boxMiss])
+        let missOpenedWindow = await pollFS { mainWins() == winsBeforeMiss + 1 }
+        let missSingle = NSApp.windows.compactMap { $0.windowController as? MainWindowController }
+            .first { $0 !== wc && $0.window?.isVisible == true }
+            .map { $0.grid.layout == .single && samePath($0.grid.activePane.uiTestCurrentURL, boxMiss) } ?? false
         let oldestAfter = wc.uiTestWorkspaceTitles.first
         let noEvict = wc.workspaceCount == atLimit && oldestBefore != nil && oldestAfter == oldestBefore
-        record(noEvict,
-               "I-73 到工作区上限时外部打开不顶掉最老的（上限 \(Preferences.workspaceTabLimit) 工作区 \(atLimit)→\(wc.workspaceCount) 最老 \(oldestBefore ?? "nil")→\(oldestAfter ?? "nil")）")
+        record(fullHitReused && missOpenedWindow && missSingle && noEvict,
+               "M12 默认模式满额命中仍复用、未命中满额新开单窗格窗口且不顶掉最老（满额命中=\(fullHitReused) 新窗=\(missOpenedWindow) 单窗格=\(missSingle) 不顶最老=\(noEvict) 上限 \(Preferences.workspaceTabLimit) 工作区 \(atLimit)→\(wc.workspaceCount)）")
         Preferences.workspaceTabLimit = limit0
 
         // 收尾：复原偏好 + 关掉多开的窗口（保留宿主窗）+ 关掉本场景加的工作区 + 清夹具
@@ -4009,6 +4071,77 @@ enum UISelfTest {
     }
 
     /// 场景 I-74：MIT 公理重构与新特性全链路（沙箱临时目录内）
+    /// M12 / M14：单窗格窗口入口与隔离会话恢复——恢复普通/外部工作区各自布局与目录，
+    /// 不以默认布局覆盖，恢复期间不反写半成品状态。
+    private static func runCapacityAndRestoreScenario(delegate: AppDelegate) async {
+        let fs = FileManager.default
+        let token = String(UUID().uuidString.prefix(8))
+        let root = fs.temporaryDirectory.appendingPathComponent("nspace-uitest-m14-\(token)", isDirectory: true)
+        let dirs = (0..<4).map { root.appendingPathComponent("p\($0)", isDirectory: true) }
+        let externalDir = root.appendingPathComponent("external", isDirectory: true)
+        try? fs.createDirectory(at: externalDir, withIntermediateDirectories: true)
+        for d in dirs { try? fs.createDirectory(at: d, withIntermediateDirectories: true) }
+        record(assertSandboxed(root), "沙箱守卫[M14]: 恢复边界夹具在自建临时目录内")
+        guard assertSandboxed(root) else { return }
+        defer { try? fs.removeItem(at: root) }
+
+        let singleWin = delegate.openWindow(at: externalDir, orderFront: false, layoutOverride: .single)
+        let singleWindowOK = singleWin.grid.layout == .single && singleWin.grid.visiblePanes.count == 1
+            && samePath(singleWin.grid.activePane.uiTestCurrentURL, externalDir)
+        record(singleWindowOK, "M12 单窗格窗口入口在默认布局偏好下仍保持单窗格（ok=\(singleWindowOK)）")
+        singleWin.window?.close()
+        try? await Task.sleep(for: .milliseconds(150))
+
+        let ordinaryPanes = dirs.map { dir in
+            SessionPane(tab: SessionTab(path: dir.path, sortKey: "size", sortAscending: false,
+                                        includeHidden: true, viewMode: PaneViewMode.icons.rawValue))
+        }
+        let ordinary = SessionWindow(layoutRaw: PaneLayout.quad.rawValue,
+                                     panes: ordinaryPanes, activePaneIndex: 2)
+        let external = SessionWindow(layoutRaw: PaneLayout.single.rawValue,
+                                     panes: [SessionPane(tab: SessionTab(path: externalDir.path,
+                                                                         sortKey: "name", sortAscending: true,
+                                                                         includeHidden: false,
+                                                                         viewMode: PaneViewMode.list.rawValue))],
+                                     activePaneIndex: 0)
+        let snapshot = SessionSnapshot(windows: [
+            SessionWorkspaces(workspaces: [ordinary, external], activeWorkspace: 1)
+        ])
+        let store = SessionStore(directory: root.appendingPathComponent("store", isDirectory: true))
+        await store.save(snapshot)
+        await store.flush()
+        guard let loaded = await store.load(), let restored = loaded.windows.first else {
+            record(false, "M14 隔离实例重启后恢复普通和外部标签各自布局与目录，不以默认布局覆盖（会话读回失败）")
+            return
+        }
+        let restoredWC = delegate.openWindow(at: dirs[0], orderFront: false)
+        restoredWC.restoreWorkspaces(restored)
+        try? await Task.sleep(for: .milliseconds(200))
+        let activeExternalOK = restoredWC.workspaceCount == 2
+            && restoredWC.grid.layout == .single
+            && restoredWC.grid.visiblePanes.count == 1
+            && samePath(restoredWC.grid.activePane.uiTestCurrentURL, externalDir)
+        restoredWC.switchWorkspace(to: 0)
+        try? await Task.sleep(for: .milliseconds(150))
+        let ordinaryPanesOK = restoredWC.grid.layout == .quad
+            && restoredWC.grid.visiblePanes.count == 4
+            && zip(restoredWC.grid.visiblePanes, dirs).allSatisfy { samePath($0.uiTestCurrentURL, $1) }
+            && restoredWC.grid.activePaneIndex == 2
+            && restoredWC.grid.activePane.uiTestModelSort.key == "size"
+            && restoredWC.grid.activePane.activeTab.model.includeHidden
+            && restoredWC.grid.activePane.activeTab.viewMode == .icons
+        let roundTrip = restoredWC.workspaceSnapshot()
+        let savedLayouts = [ordinary, external].map(\.layoutRaw)
+        let restoredLayouts = roundTrip.workspaces.map(\.layoutRaw)
+        let savedPaths = [ordinary, external].map { $0.panes.map(\.tab.path) }
+        let restoredPaths = roundTrip.workspaces.map { $0.panes.map(\.tab.path) }
+        let noWriteback = restoredLayouts == savedLayouts && restoredPaths == savedPaths
+        record(activeExternalOK && ordinaryPanesOK && noWriteback,
+               "M14 隔离实例重启后恢复普通和外部标签各自布局与目录，不以默认布局覆盖（外部单窗格=\(activeExternalOK) 普通四宫格=\(ordinaryPanesOK) 不反写=\(noWriteback) 布局=\(restoredLayouts)）")
+        restoredWC.window?.close()
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+
     /// M10 / M11：外部定位跨窗口只复用同目录单窗格标签，按当前→同窗最近→其他前窗；
     /// 同名异路径/多窗格不命中；未命中新开单窗格，重复请求不增标签，同批同目录归并选中首个文件，隐藏文件可定位。
     private static func runExternalLocalizationScenario(delegate: AppDelegate) async {
@@ -4338,8 +4471,8 @@ enum UISelfTest {
                "I-74 窗格实时过滤（⌥⌘F）筛选并恢复（all=\(totalBefore) filtered=\(filteredCount) restored=\(restoredCount)）")
 
         // ⑤ 重名工作区标签自动消歧 + ⇧⌘T 恢复已关闭工作区
-        wc.openWorkspaceTab(at: subA)
-        wc.openWorkspaceTab(at: subB)
+        wc.openSinglePaneWorkspaceTab(at: subA)
+        wc.openSinglePaneWorkspaceTab(at: subB)
         try? await Task.sleep(for: .milliseconds(150))
         let titles = wc.uiTestWorkspaceTitles
         let disambiguated = titles.contains("dirA/sub") && titles.contains("dirB/sub")
