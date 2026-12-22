@@ -177,6 +177,7 @@ enum UISelfTest {
 
             // ── 场景 I-70/71/72：⌘T 新工作区继承 / ⌥⌘T 标签栏可见 / 工作区标签条可点 ────
             await runWorkspaceTabScenario(wc: wc, window: window)
+            await runWorkspaceTabCloseScenario(wc: wc, window: window)
             // ── 场景 M26：列表「年/月」分组 + 折叠 + 组过滤 + 跨排序选中保持 + 开关 ─────────
             // 铁律：只动自建 nspace-uitest-m26-* 夹具（assertSandboxed 守卫）；6 文件造 3 个不同年月。
             await runGroupingScenario(wc: wc, window: window)
@@ -294,9 +295,18 @@ enum UISelfTest {
             record(wc.workspaces.activeIndex == 1 && wc.workspaces.count == 2,
                    "⌘W 关闭后 MRU 回退到上一个活跃工作区")
             while wc.workspaces.count > 1 { wc.closeWorkspace(at: wc.workspaces.count - 1) }
-            // 6c 重开：关最后窗口 → 模拟 Dock 重新激活必须能开出新窗
-            window.performClose(nil)
+            try? await Task.sleep(for: .milliseconds(150))
+            let lastBar = wc.deck.workspaceTabBar
+            window.contentView?.layoutSubtreeIfNeeded(); lastBar.layoutSubtreeIfNeeded()
+            _ = lastBar.uiTestHoverItem(0, in: window)
+            let lastCloseFrame = lastBar.uiTestCloseButtonFrame(0)
+            record(wc.workspaceCount == 1 && lastCloseFrame == nil,
+                   "M06 最后一个标签不显示 ×（数量=\(wc.workspaceCount) 关闭钮=\(lastCloseFrame != nil)）")
+            // 6c 重开：最后标签 ⌘W 关窗（菜单快捷键）→ 进程存活且 Dock 重新激活必须能开出新窗
+            let lastClose = pressMenuShortcut("w", mods: [.command], window: window)
             try? await Task.sleep(for: .milliseconds(300))
+            record(lastClose.found && lastClose.delivered && !window.isVisible,
+                   "M06 最后标签 ⌘W 关闭窗口且进程存活（菜单命中=\(lastClose.found) 送达=\(lastClose.delivered) 窗口已关=\(!window.isVisible)）")
             _ = (NSApp.delegate as? AppDelegate)?
                 .applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
             try? await Task.sleep(for: .milliseconds(400))
@@ -2130,7 +2140,14 @@ enum UISelfTest {
             return (false, false)
         }
         window.makeFirstResponder(window.initialFirstResponder ?? window.contentView)
-        return (true, window.tryToPerform(action, with: item))
+        if window.tryToPerform(action, with: item) { return (true, true) }
+        // 菜单项 action 在 AppDelegate（如 ⌘W 分层关闭）：窗口链不含 delegate，
+        // 走 NSApp 的 target-action 派发到 delegate，不依赖 keyWindow。
+        if let delegate = NSApp.delegate as? AppDelegate, delegate.responds(to: action),
+           NSApp.sendAction(action, to: delegate, from: item) {
+            return (true, true)
+        }
+        return (true, false)
     }
 
     /// 在已装配的主菜单里按键等价物找菜单项，**只查不执行**。
@@ -2241,6 +2258,182 @@ enum UISelfTest {
         hp.uiTestSetIncludeHidden(hiddenDefault); hp.uiTestSetSort(key: "name", ascending: true)
         hp.navigate(to: home)
         try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// 场景 M05/M06/M07：真实鼠标命中关闭标签（悬停露出 × → 窗口派发按下/松开）
+    private static func runWorkspaceTabCloseScenario(wc: MainWindowController, window: NSWindow) async {
+        let fs = FileManager.default
+        let tok = String(UUID().uuidString.prefix(8))
+        let box = fs.temporaryDirectory.appendingPathComponent("nspace-uitest-tabclose-\(tok)", isDirectory: true)
+        try? fs.createDirectory(at: box, withIntermediateDirectories: true)
+        record(assertSandboxed(box), "沙箱守卫[M05/M06/M07]: 标签关闭夹具在自建临时目录内")
+        guard assertSandboxed(box) else { return }
+        defer { try? fs.removeItem(at: box) }
+
+        let names = ["wsA", "wsC", "wsB", "wsD", "wsE", "wsF", "wsG", "wsH"]
+        var dirs: [String: URL] = [:]
+        for n in names {
+            let d = box.appendingPathComponent(n, isDirectory: true)
+            try? fs.createDirectory(at: d, withIntermediateDirectories: true)
+            dirs[n] = d
+        }
+        let wsBefore = wc.workspaceCount
+        let layoutBefore = wc.grid.layout
+        let activeBefore = wc.workspaces.activeIndex
+        defer {
+            while wc.workspaceCount > wsBefore { wc.closeWorkspace(at: wc.workspaceCount - 1) }
+            if wc.workspaceCount > activeBefore { wc.switchWorkspace(to: activeBefore) }
+            wc.grid.apply(layout: layoutBefore)
+        }
+
+        let bar = wc.deck.workspaceTabBar
+        func layoutBar() {
+            window.contentView?.layoutSubtreeIfNeeded()
+            bar.layoutSubtreeIfNeeded()
+        }
+        func indexOf(_ url: URL) -> Int? {
+            wc.uiTestWorkspacePaths.firstIndex { samePath(URL(fileURLWithPath: $0), url) }
+        }
+        func activePath() -> String {
+            let paths = wc.uiTestWorkspacePaths
+            return paths.indices.contains(wc.workspaces.activeIndex) ? paths[wc.workspaces.activeIndex] : ""
+        }
+        func isActive(_ url: URL) -> Bool {
+            samePath(URL(fileURLWithPath: activePath()), url)
+        }
+        func settle(_ ms: Int = 200) async {
+            try? await Task.sleep(for: .milliseconds(ms))
+            layoutBar()
+        }
+
+        // ── M05：三标签依次使用 A、C、B，点 B 的 × 回 C；关后台 A 不改变当前身份 ──
+        wc.openWorkspaceTab(at: dirs["wsA"]); await settle()
+        wc.openWorkspaceTab(at: dirs["wsC"]); await settle()
+        wc.openWorkspaceTab(at: dirs["wsB"]); await settle()
+        for key in ["wsA", "wsC", "wsB"] {
+            guard let idx = indexOf(dirs[key]!) else {
+                record(false, "M05 找不到工作区 \(key)")
+                return
+            }
+            wc.switchWorkspace(to: idx)
+            await settle(120)
+        }
+        guard let idxB = indexOf(dirs["wsB"]!), let idxC = indexOf(dirs["wsC"]!) else {
+            record(false, "M05 找不到 wsB/wsC 标签")
+            return
+        }
+        layoutBar()
+        let hoverB = bar.uiTestHoverItem(idxB, in: window)
+        layoutBar()
+        let closeB = bar.uiTestCloseButtonFrame(idxB)
+        let countBeforeB = wc.workspaceCount
+        let hitB = bar.uiTestClickCloseButton(idxB, in: window)
+        await settle(250)
+        let afterB = indexOf(dirs["wsB"]!) == nil
+            && wc.workspaceCount == countBeforeB - 1
+            && isActive(dirs["wsC"]!)
+        let hitAndFrameB = hoverB && closeB != nil && hitB == "NSButton"
+        record(hitAndFrameB && afterB,
+               "M05 点 B 的 × 关闭 B 并回 MRU 前一个 C（悬停=\(hoverB) 关闭钮=\(closeB != nil) 命中视图=\(hitB) 关闭=\(afterB) 活动下标=\(idxC)→\(wc.workspaces.activeIndex) 活跃=\(activePath())）")
+
+        guard let idxA = indexOf(dirs["wsA"]!) else {
+            record(false, "M05 关闭后台 A：找不到 wsA")
+            return
+        }
+        layoutBar()
+        _ = bar.uiTestHoverItem(idxA, in: window)
+        layoutBar()
+        let countBeforeA = wc.workspaceCount
+        let hitA = bar.uiTestClickCloseButton(idxA, in: window)
+        await settle(250)
+        let backgroundKeepsIdentity = indexOf(dirs["wsA"]!) == nil
+            && wc.workspaceCount == countBeforeA - 1
+            && isActive(dirs["wsC"]!)
+        record(hitA == "NSButton" && backgroundKeepsIdentity,
+               "M05 关闭后台 A 不打断当前身份 C（命中视图=\(hitA) 关闭=\(backgroundKeepsIdentity) 活跃=\(activePath())）")
+
+        // ── M06：右键关闭、⇧⌘T 恢复、多标签 ⌘W ──
+        wc.openWorkspaceTab(at: dirs["wsD"]!); await settle()
+        guard let idxCBack = indexOf(dirs["wsC"]!), let idxD = indexOf(dirs["wsD"]!) else {
+            record(false, "M06 找不到 wsC/wsD 标签")
+            return
+        }
+        wc.switchWorkspace(to: idxCBack)
+        await settle()
+        layoutBar()
+        let menu = bar.uiTestContextMenu(for: idxD, in: window)
+        let closeMenuItem = menu?.items.first { $0.action != nil && $0.title == L10n.t("tab.close") }
+        let menuDelivered: Bool = {
+            guard let item = closeMenuItem, let action = item.action else { return false }
+            return NSApp.sendAction(action, to: item.target, from: item)
+        }()
+        await settle(250)
+        let menuClosedD = indexOf(dirs["wsD"]!) == nil && isActive(dirs["wsC"]!)
+        record(menu != nil && closeMenuItem != nil && menuDelivered && menuClosedD,
+               "M06 多标签右键关闭指定后台 D 且当前身份不变（菜单=\(menu != nil) 动作送达=\(menuDelivered) 已关D=\(menuClosedD) 活跃=\(activePath())）")
+
+        let reopenPress = pressMenuShortcut("t", mods: [.command, .shift], window: window)
+        await settle(300)
+        let reopenedD = indexOf(dirs["wsD"]!) != nil && isActive(dirs["wsD"]!)
+        record(reopenPress.found && reopenPress.delivered && reopenedD,
+               "M06 ⇧⌘T 恢复最近关闭的 D（菜单命中=\(reopenPress.found) 送达=\(reopenPress.delivered) 恢复=\(reopenedD) 活跃=\(activePath())）")
+
+        let countBeforeW = wc.workspaceCount
+        let closePress = pressMenuShortcut("w", mods: [.command], window: window)
+        await settle(300)
+        let closedByW = indexOf(dirs["wsD"]!) == nil
+            && wc.workspaceCount == countBeforeW - 1
+            && window.isVisible
+        record(closePress.found && closePress.delivered && closedByW,
+               "M06 多标签 ⌘W 关闭活动工作区且窗口仍在（菜单命中=\(closePress.found) 送达=\(closePress.delivered) 关闭=\(closedByW) 数量 \(countBeforeW)→\(wc.workspaceCount)）")
+
+        // ── M07：滚动后点 × 只关目标一次；点标签正文仍可切换 ──
+        wc.openWorkspaceTab(at: dirs["wsE"]!); await settle()
+        wc.openWorkspaceTab(at: dirs["wsF"]!); await settle()
+        wc.openWorkspaceTab(at: dirs["wsG"]!); await settle()
+        wc.openWorkspaceTab(at: dirs["wsH"]!); await settle()
+        guard let idxG = indexOf(dirs["wsG"]!) else {
+            record(false, "M07 找不到 wsG")
+            return
+        }
+        wc.switchWorkspace(to: idxG)
+        await settle(250)
+        guard let idxH = indexOf(dirs["wsH"]!) else {
+            record(false, "M07 找不到 wsH")
+            return
+        }
+        bar.uiTestScrollItemToVisible(idxH)
+        layoutBar()
+        let hFrame = bar.uiTestItemFrame(idxH)
+        let hVisible = hFrame.map {
+            $0.midX >= bar.bounds.minX && $0.midX <= bar.bounds.maxX
+        } ?? false
+        _ = bar.uiTestHoverItem(idxH, in: window)
+        layoutBar()
+        let countBeforeH = wc.workspaceCount
+        let activeBeforeH = activePath()
+        let hitH = bar.uiTestClickCloseButton(idxH, in: window)
+        await settle(250)
+        let activeAfterH = activePath()
+        let onlyTargetClosed = indexOf(dirs["wsH"]!) == nil
+            && indexOf(dirs["wsE"]!) != nil && indexOf(dirs["wsF"]!) != nil && indexOf(dirs["wsG"]!) != nil
+            && wc.workspaceCount == countBeforeH - 1
+            && samePath(URL(fileURLWithPath: activeAfterH), URL(fileURLWithPath: activeBeforeH))
+        record(hVisible && hitH == "NSButton" && onlyTargetClosed,
+               "M07 滚动后点 × 只关闭目标 H 一次（可见=\(hVisible) 命中视图=\(hitH) 只关目标=\(onlyTargetClosed) 数量 \(countBeforeH)→\(wc.workspaceCount) 活跃保持=\(activeAfterH)）")
+
+        guard let idxF = indexOf(dirs["wsF"]!) else {
+            record(false, "M07 找不到 wsF")
+            return
+        }
+        bar.uiTestScrollItemToVisible(idxF)
+        layoutBar()
+        if let f = bar.uiTestItemFrame(idxF) {
+            bar.uiTestClick(at: NSPoint(x: f.midX, y: f.midY), in: window)
+        }
+        await settle(350)
+        record(isActive(dirs["wsF"]!),
+               "M07 滚动后点标签正文仍可切换（活跃=\(activePath()) 期望=\(dirs["wsF"]!.path)）")
     }
 
     private static func runPasteAndRenameScenario(wc: MainWindowController, window: NSWindow) async {

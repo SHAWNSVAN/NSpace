@@ -100,15 +100,24 @@ final class TabBarView: NSView {
     /// 按 x 从栏这一层直接把命中派给胶囊，绕过那层几何。反证：撤掉本方法，
     /// 经窗口真实派发的点击 `点后活动 1→1`，用户症状原样复现。
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let hit = super.hitTest(point) else { return nil }
-        // 已经命中胶囊 / 加号 / 配件 → 照旧
-        if hit !== self, hit !== scroll, hit !== scroll.contentView, hit !== stack { return hit }
-        // 命中的是空白：按 x 找胶囊
-        for case let item as TabItemView in stack.arrangedSubviews where !item.isHidden {
-            let r = item.convert(item.bounds, to: self)
-            if point.x >= r.minX, point.x <= r.maxX, bounds.contains(point) { return item }
+        guard let sp = superview else { return super.hitTest(point) }
+        let local = convert(point, from: sp)
+        if bounds.contains(local), scroll.frame.contains(local) {
+            for item in items where !item.isHidden {
+                let r = item.convert(item.bounds, to: self)
+                guard local.x >= r.minX, local.x <= r.maxX else { continue }
+                if let close = item.visibleCloseButton {
+                    let cr = close.convert(close.bounds, to: self)
+                    if cr.contains(local) { return close }
+                }
+                return item
+            }
         }
-        return hit
+        return super.hitTest(point)
+    }
+
+    private var items: [TabItemView] {
+        stack.arrangedSubviews.compactMap { $0 as? TabItemView }
     }
 
     func update(titles: [String], active: Int) {
@@ -130,7 +139,7 @@ final class TabBarView: NSView {
         }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            let items = self.stack.arrangedSubviews.compactMap { $0 as? TabItemView }
+            let items = self.items
             guard items.indices.contains(active) else { return }
             self.stack.layoutSubtreeIfNeeded()
             self.scroll.contentView.scrollToVisible(items[active].frame)
@@ -142,19 +151,78 @@ final class TabBarView: NSView {
     // ---- 自测通道（I-72）----
     /// 第 i 个胶囊在本栏坐标系里的 frame
     func uiTestItemFrame(_ i: Int) -> NSRect? {
-        let items = stack.arrangedSubviews.compactMap { $0 as? TabItemView }
         guard items.indices.contains(i) else { return nil }
         return items[i].convert(items[i].bounds, to: self)
     }
     /// 第 i 个胶囊是否接受「第一下」点击（从别的 App 点过来不用点两次）
     func uiTestItemAcceptsFirstMouse(_ i: Int) -> Bool {
-        let items = stack.arrangedSubviews.compactMap { $0 as? TabItemView }
-        return items.indices.contains(i) && items[i].acceptsFirstMouse(for: nil)
+        items.indices.contains(i) && items[i].acceptsFirstMouse(for: nil)
+    }
+    /// 第 i 个胶囊当前可见关闭钮在本栏坐标系里的 frame（隐藏/不可关 → nil）
+    func uiTestCloseButtonFrame(_ i: Int) -> NSRect? {
+        guard items.indices.contains(i), let btn = items[i].visibleCloseButton else { return nil }
+        let r = btn.convert(btn.bounds, to: self)
+        return r.isEmpty ? nil : r
+    }
+    /// 把 AppKit 的 mouseEntered 事件投给胶囊（合成鼠标移动不会更新 NSTrackingArea，
+    /// 这里仍走响应者的 mouseEntered 而不是直接改 isHidden）
+    @discardableResult
+    func uiTestHoverItem(_ i: Int, in window: NSWindow) -> Bool {
+        guard items.indices.contains(i) else { return false }
+        let item = items[i]
+        let loc = item.convert(NSPoint(x: item.bounds.midX, y: item.bounds.midY), to: nil)
+        guard let ev = NSEvent.enterExitEvent(with: .mouseEntered, location: loc, modifierFlags: [],
+                                              timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil,
+                                              eventNumber: 0, trackingNumber: 0, userData: nil) else { return false }
+        item.mouseEntered(with: ev)
+        return true
+    }
+    /// 经窗口真实事件派发点第 i 个胶囊的关闭钮：down 走 window.sendEvent，up 先入窗口事件队列
+    /// 供 NSButton 的追踪循环取走；返回 hitTest 解析出的命中视图类型。
+    func uiTestClickCloseButton(_ i: Int, in window: NSWindow) -> String {
+        guard let f = uiTestCloseButtonFrame(i), let sp = superview else { return "nil" }
+        let p = NSPoint(x: f.midX, y: f.midY)
+        let target = hitTest(convert(p, to: sp))
+        let loc = convert(p, to: nil)
+        let t = ProcessInfo.processInfo.systemUptime
+        guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: loc, modifierFlags: [],
+                                            timestamp: t, windowNumber: window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: 1, pressure: 1),
+              let up = NSEvent.mouseEvent(with: .leftMouseUp, location: loc, modifierFlags: [],
+                                          timestamp: t + 0.05, windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 0) else { return "nil" }
+        if target is NSButton {
+            NSApp.postEvent(up, atStart: true)
+            window.sendEvent(down)
+        } else {
+            window.sendEvent(down)
+            window.sendEvent(up)
+        }
+        return target.map { String(describing: type(of: $0)) } ?? "nil"
+    }
+    /// 第 i 个胶囊的右键菜单与后续动作入口（右键菜单由 AppKit 的 menu(for:) 生成）
+    func uiTestContextMenu(for i: Int, in window: NSWindow) -> NSMenu? {
+        guard items.indices.contains(i) else { return nil }
+        let item = items[i]
+        let loc = item.convert(NSPoint(x: item.bounds.midX, y: item.bounds.midY), to: nil)
+        guard let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: loc, modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+        return item.menu(for: ev)
+    }
+    /// 把第 i 个胶囊滚进可见区并刷新滚动几何，供滚动后命中回归
+    func uiTestScrollItemToVisible(_ i: Int) {
+        guard items.indices.contains(i) else { return }
+        stack.layoutSubtreeIfNeeded()
+        scroll.contentView.scrollToVisible(items[i].frame)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        layoutSubtreeIfNeeded()
     }
     /// 在本栏坐标系的一点做**真实** hitTest，回报是否命中第 i 个胶囊（走 AppKit 派发 mouseDown 的同一条路）
     func uiTestHitsItem(_ i: Int, at p: NSPoint) -> Bool {
         guard let sp = superview else { return false }
-        let items = stack.arrangedSubviews.compactMap { $0 as? TabItemView }
         guard items.indices.contains(i) else { return false }
         return hitTest(convert(p, to: sp)) === items[i]
     }
@@ -220,6 +288,10 @@ private final class TabItemView: NSView {
     private let closeButton = NSButton()
     private let isActive: Bool
     private let closable: Bool
+    fileprivate var visibleCloseButton: NSButton? {
+        guard closable, !closeButton.isHidden, !closeButton.isHiddenOrHasHiddenAncestor else { return nil }
+        return closeButton
+    }
     private var tracking: NSTrackingArea?
 
     /// 同 TabBarView：标题栏区内必须禁窗口拖拽接管，否则 mouseDown 收不到（I-12）
@@ -259,6 +331,7 @@ private final class TabItemView: NSView {
             closeButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             closeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 12),
+            closeButton.heightAnchor.constraint(equalToConstant: 16),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),

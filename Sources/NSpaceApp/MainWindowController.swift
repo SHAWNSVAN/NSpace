@@ -207,6 +207,10 @@ final class MainWindowController: NSWindowController, @preconcurrency NSMenuItem
     /// 自测通道（I-73）：工作区标题按序——验"到上限时外部打开没把最老那个顶掉"，
     /// 光数个数不够（顶掉最老再追加一个，个数是不变的）。
     var uiTestWorkspaceTitles: [String] { workspaces.titles() }
+    /// 自测通道：各工作区第一个窗格路径（验关闭/切换后的标签身份）
+    var uiTestWorkspacePaths: [String] {
+        workspaces.states.map { $0.panes.first?.tab.path ?? "" }
+    }
 
     /// 窗口关闭时由 AppDelegate 调用（事件监视器必须显式拆除）
     func teardown() {
