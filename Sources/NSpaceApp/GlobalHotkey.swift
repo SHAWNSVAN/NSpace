@@ -63,7 +63,7 @@ enum GlobalHotkey {
             NSApp.hide(nil)
         } else {
             NSApp.unhide(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             // unhide 是异步的：此刻问 NSApp.windows 的 isVisible 一律还是 false，据此判断"有没有主窗"
             // 会误判成没有 → 每次热键呼出都多开一个空窗（慢机器上必现）。改问 AppDelegate 的窗口台账，
             // 它在 windowWillClose 里同步维护，是唯一同步可信的答案。

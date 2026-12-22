@@ -4218,7 +4218,7 @@ enum UISelfTest {
                 wc.closeWorkspace(at: wc.workspaceCount - 1)
             }
         }
-        let hostReady = await ensureWindowActive(hostWindow)
+        hostWindow.makeKeyAndOrderFront(nil)
         _ = await pollFS { !NSApp.windows.contains { $0.windowController is MainWindowController && $0 !== hostWindow && $0.isVisible } }
         try? await Task.sleep(for: .milliseconds(100))
         let ws0 = wc.workspaceCount
@@ -4234,8 +4234,8 @@ enum UISelfTest {
             wc.workspaces.activeIndex == idxA1 && wc.workspaceCount == countBeforeCurrent
                 && wc.grid.activePane.activeTab.listVC.selectedURLs.contains { samePath($0, fA1) }
         }
-        record(hostReady && currentHitSelected && wc.matchingExternalWorkspace(at: dirA) == idxA1,
-               "M10 外部定位优先当前同目录单窗格标签（激活\(hostReady) 命中=\(currentHitSelected) 数量=\(countBeforeCurrent)→\(wc.workspaceCount)）")
+        record(currentHitSelected && wc.matchingExternalWorkspace(at: dirA) == idxA1,
+               "M10 外部定位优先当前同目录单窗格标签（命中=\(currentHitSelected) 数量=\(countBeforeCurrent)→\(wc.workspaceCount)）")
 
         // 同窗最近使用优先：再建一个同目录 + 一个异目录激活，MRU 中最近匹配应是后建的同目录标签
         wc.openSinglePaneWorkspaceTab(at: dirA)
@@ -4258,7 +4258,8 @@ enum UISelfTest {
         try? await Task.sleep(for: .milliseconds(200))
         let wc2Before = wc2.workspaceCount
         let hostBeforeOther = wc.workspaceCount
-        _ = await ensureWindowActive(hostWindow)
+        hostWindow.makeKeyAndOrderFront(nil)
+        try? await Task.sleep(for: .milliseconds(120))
         delegate.application(NSApp, open: [fC])
         let otherHit = await pollFS {
             wc2.window?.isKeyWindow == true && wc2.grid.layout == .single

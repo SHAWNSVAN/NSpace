@@ -78,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             sessionReady = true
             flushPendingExternalOpens()   // I-60：补落地恢复期间排队的外部打开（此刻窗口已在）
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             if UISelfTest.isEnabled {
                 UISelfTest.run(delegate: self)
             } else if ProcessInfo.processInfo.environment["NSPACE_CONFLICT_PREVIEW"] != nil {
