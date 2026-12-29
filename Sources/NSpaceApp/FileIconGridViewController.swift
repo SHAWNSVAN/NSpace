@@ -334,7 +334,7 @@ final class FileIconGridViewController: NSViewController, FilePaneContent, FileP
         // 拖拽：语义与列表一致（拖出 NSURL；投放到目录项或空白=当前目录，⌥ 复制）
         collectionView.registerForDraggedTypes([.fileURL])
         collectionView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
-        collectionView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
+        collectionView.setDraggingSourceOperationMask(FileDropPolicy.externalFileDragMask, forLocal: false)
 
         scrollView.documentView = collectionView
         scrollView.hasVerticalScroller = true

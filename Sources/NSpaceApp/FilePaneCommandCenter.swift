@@ -26,6 +26,10 @@ enum TerminalLauncher {
 /// 统一拖拽目标运算：复用 FileOpsCoordinator.effectiveMove / isSelfOrDescendant / dropTransfer
 @MainActor
 enum FileDropPolicy {
+    /// 拖出到外部应用（Finder、Dock 废纸篓）时的来源操作掩码。
+    /// Dock 废纸篓按删除语义接收，缺 `.delete` 会被系统拒收。
+    static let externalFileDragMask: NSDragOperation = [.copy, .move, .delete, .generic]
+
     static func dragOperation(
         for info: NSDraggingInfo,
         targetDirectory: URL,

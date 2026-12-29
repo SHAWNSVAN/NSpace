@@ -733,7 +733,7 @@ final class ColumnUnit: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tableView.doubleAction = #selector(didDoubleClick(_:))
         tableView.registerForDraggedTypes([.fileURL])
         tableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
-        tableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
+        tableView.setDraggingSourceOperationMask(FileDropPolicy.externalFileDragMask, forLocal: false)
 
         let col = NSTableColumn(identifier: .init("name"))
         col.width = 204

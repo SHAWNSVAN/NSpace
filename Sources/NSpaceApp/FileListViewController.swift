@@ -135,7 +135,7 @@ final class FileListViewController: NSViewController, FilePaneContent, FilePaneE
         // 拖拽：拖出可达 Finder/其他 App/另一窗格/侧边栏/暂存架；拖入收 fileURL
         tableView.registerForDraggedTypes([.fileURL])
         tableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: true)
-        tableView.setDraggingSourceOperationMask([.copy, .move, .generic], forLocal: false)
+        tableView.setDraggingSourceOperationMask(FileDropPolicy.externalFileDragMask, forLocal: false)
 
         addColumn(id: "name", title: L10n.t("column.name"), width: 216, min: 110, sortable: true)
         rebuildOptionalColumns()

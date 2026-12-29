@@ -4637,6 +4637,9 @@ enum UISelfTest {
         table.draggingExited(info)
         table.draggingEnded(info)
         record(true, "I-76 表格 draggingExited/draggingEnded 回调不崩溃")
+        let external = FileDropPolicy.externalFileDragMask
+        record(external.contains(.delete) && external.contains(.move) && external.contains(.copy),
+               "三视图拖出去来源掩码含 delete/move/copy（Dock 废纸篓可收，实际=0x\(external.rawValue)）")
     }
 
     /// 回调不被读取时的最小 NSDraggingInfo：只用私有粘贴板，绝不碰用户剪贴板
