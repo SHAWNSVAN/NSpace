@@ -81,6 +81,14 @@ enum FileDropPolicy {
     static func urlsFromPasteboard(_ pasteboard: NSPasteboard) -> [URL] {
         (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
+
+    /// AppKit 契约：外部投放目标（如 Dock 废纸篓）返回 `.delete` 时，源应用负责把源文件移入废纸篓。
+    /// 只认精确 `.delete`（避免 `.every` 等组合投放误入篓）；动作交给 coordinator 的 trash 内核（trashItem + 台账/撤销），不永久删除。
+    static func handleExternalDragEnded(operation: NSDragOperation, urls: [URL],
+                                       moveToTrash: ([URL]) -> Void) {
+        guard operation == .delete, !urls.isEmpty else { return }
+        moveToTrash(urls)
+    }
 }
 
 /// 窗格内文件视图统一抽象（List / Icon / Column 共同遵循）

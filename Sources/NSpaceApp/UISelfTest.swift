@@ -4700,6 +4700,21 @@ enum UISelfTest {
         let external = FileDropPolicy.externalFileDragMask
         record(external.contains(.delete) && external.contains(.move) && external.contains(.copy),
                "三视图拖出去来源掩码含 delete/move/copy（Dock 废纸篓可收，实际=\(external.rawValue)）")
+        let tableEnded = NSSelectorFromString("tableView:draggingSession:endedAtPoint:operation:")
+        let collectionEnded = NSSelectorFromString("collectionView:draggingSession:endedAtPoint:dragOperation:")
+        record(FileListViewController.instancesRespond(to: tableEnded)
+               && ColumnUnit.instancesRespond(to: tableEnded)
+               && FileIconGridViewController.instancesRespond(to: collectionEnded),
+               "三视图均实现拖拽结束回调（Dock 返回 delete 时源负责入篓；list=\(FileListViewController.instancesRespond(to: tableEnded)) column=\(ColumnUnit.instancesRespond(to: tableEnded)) icon=\(FileIconGridViewController.instancesRespond(to: collectionEnded))）")
+        let decisionURL = URL(fileURLWithPath: "/tmp/nspace-drag-decision-\(UUID().uuidString).txt")
+        var decisions: [[URL]] = []
+        for op: NSDragOperation in [.copy, .move, .generic, [], .every] {
+            FileDropPolicy.handleExternalDragEnded(operation: op, urls: [decisionURL]) { decisions.append($0) }
+        }
+        let nonDeleteIgnored = decisions.isEmpty
+        FileDropPolicy.handleExternalDragEnded(operation: .delete, urls: [decisionURL]) { decisions.append($0) }
+        record(nonDeleteIgnored && decisions == [[decisionURL]],
+               "外部拖拽仅 delete 触发源入篓（非 delete 忽略=\(nonDeleteIgnored)，delete 传递=\(decisions == [[decisionURL]])）")
 
         let iconItem = FileIconItem()
         iconItem.view.frame = NSRect(x: 0, y: 0, width: 120, height: 150)
@@ -4723,6 +4738,12 @@ enum UISelfTest {
         try? fs.createDirectory(at: box, withIntermediateDirectories: true)
         let fixture = box.appendingPathComponent("drag-label-\(token).txt")
         try? Data("x".utf8).write(to: fixture)
+        let trashName = "drag-trash-\(token).txt"
+        let trashFixture = box.appendingPathComponent(trashName)
+        let trashedFixture = TrashLocation.userTrash.appendingPathComponent(trashName)
+        let trashPayload = Data("drag-trash-\(token)".utf8)
+        let trashNameFree = !fs.fileExists(atPath: trashedFixture.path)
+        if trashNameFree { try? trashPayload.write(to: trashFixture) }
         let pane = wc.grid.activePane
         let originalURL = pane.uiTestCurrentURL
         let originalMode = pane.activeTab.viewMode
@@ -4732,6 +4753,7 @@ enum UISelfTest {
             pane.setViewMode(originalMode)
             window.setFrame(savedFrame, display: true)
             try? fs.removeItem(at: box)
+            if trashNameFree, fs.fileExists(atPath: trashedFixture.path) { try? fs.removeItem(at: trashedFixture) }
         }
         window.setFrame(NSRect(x: savedFrame.origin.x, y: savedFrame.origin.y,
                                width: max(savedFrame.width, 1000), height: max(savedFrame.height, 700)),
@@ -4795,6 +4817,17 @@ enum UISelfTest {
         try? await Task.sleep(for: .milliseconds(120))
         record(hit != nil && hit !== label && grid.dragInitiated,
                "图标网格文件名文字区真实事件链发起拖拽（hit=\(hitType), dragInitiated=\(grid.dragInitiated)）")
+        var handledURLs: [URL] = []
+        FileDropPolicy.handleExternalDragEnded(operation: .delete, urls: [trashFixture]) { urls in
+            handledURLs = urls
+            wc.coordinator.moveToTrash(urls)
+        }
+        let trashedArrived = await pollFS {
+            !fs.fileExists(atPath: trashFixture.path) && fs.fileExists(atPath: trashedFixture.path)
+        }
+        let preserved = (try? Data(contentsOf: trashedFixture)) == trashPayload
+        record(trashNameFree && handledURLs == [trashFixture] && trashedArrived && preserved,
+               "外部拖拽 delete 经 coordinator 入废纸篓而非永久删除（源消失=\(!fs.fileExists(atPath: trashFixture.path))，篓内出现=\(fs.fileExists(atPath: trashedFixture.path))，内容保持=\(preserved)）")
     }
 
     /// 回调不被读取时的最小 NSDraggingInfo：只用私有粘贴板，绝不碰用户剪贴板

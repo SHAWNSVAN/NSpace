@@ -990,6 +990,14 @@ extension FileIconGridViewController: NSCollectionViewDataSource, NSCollectionVi
         return fileItem(at: indexPath)?.url as NSURL?
     }
 
+    func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
+                        endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
+        FileDropPolicy.handleExternalDragEnded(
+            operation: operation,
+            urls: FileDropPolicy.urlsFromPasteboard(session.draggingPasteboard),
+            moveToTrash: { [weak self] urls in self?.coordinator?.moveToTrash(urls) })
+    }
+
     // MARK: 投放目标（统一走 FileDropPolicy）
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: any NSDraggingInfo,

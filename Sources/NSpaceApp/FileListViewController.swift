@@ -1004,6 +1004,14 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         return item.url as NSURL
     }
 
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        FileDropPolicy.handleExternalDragEnded(
+            operation: operation,
+            urls: FileDropPolicy.urlsFromPasteboard(session.draggingPasteboard),
+            moveToTrash: { [weak self] urls in self?.coordinator?.moveToTrash(urls) })
+    }
+
     // MARK: 投放目标（BG-1：落点只发意图，kind 判定与提交在 coordinator）
 
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,

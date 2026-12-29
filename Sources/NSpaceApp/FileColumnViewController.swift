@@ -893,6 +893,14 @@ final class ColumnUnit: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return items[row].url as NSURL
     }
 
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        FileDropPolicy.handleExternalDragEnded(
+            operation: operation,
+            urls: FileDropPolicy.urlsFromPasteboard(session.draggingPasteboard),
+            moveToTrash: { [weak self] urls in self?.owner?.coordinator?.moveToTrash(urls) })
+    }
+
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
                    proposedRow row: Int, proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
         owner?.validateDrop(in: self, info: info, proposedRow: row, operation: op) ?? []
