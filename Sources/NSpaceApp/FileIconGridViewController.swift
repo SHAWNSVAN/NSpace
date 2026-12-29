@@ -115,6 +115,12 @@ final class IconGridCollectionView: NSCollectionView {
     }
 }
 
+/// 文件名文字区不拦截鼠标：点击/拖拽/双击命中原样落到集合视图。
+@MainActor
+private final class PassthroughLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// 图标网格单元：图标（尺寸随滑块）+ 两行截断文件名 + 圆角选中底 + 行内重命名框
 @MainActor
 final class FileIconItem: NSCollectionViewItem {
@@ -122,7 +128,7 @@ final class FileIconItem: NSCollectionViewItem {
 
     private let backdrop = NSView()
     private let icon = NSImageView()
-    private let label = NSTextField(wrappingLabelWithString: "")
+    private let label = PassthroughLabel(wrappingLabelWithString: "")
     let renameField = InlineRenameField()
 
     override func loadView() {

@@ -88,7 +88,7 @@ enum UISelfTest {
                 return finish()
             }
             if env["NSPACE_UITEST_ONLY"] == "dragend" {
-                runDragEndCallbackScenario()
+                await runDragEndCallbackScenario(wc: wc, window: window)
                 return finish()
             }
             if env["NSPACE_UITEST_ONLY"] == "defaults" {
@@ -97,7 +97,7 @@ enum UISelfTest {
             }
 
             // 崩溃型回归放最前：命中时进程直接中止，后面场景不会写出假绿的报告
-            runDragEndCallbackScenario()
+            await runDragEndCallbackScenario(wc: wc, window: window)
             capture(window, "00-baseline")
             let baseline = window.frame
             // 窗口尺寸持久化根因锁（用户报告"更新后尺寸回默认"）：关闭 macOS 原生窗口恢复，
@@ -4630,7 +4630,7 @@ enum UISelfTest {
     /// I-76 回归：表格的拖拽结束回调不得转发 super。
     /// NSTableView 不实现 draggingEnded:（NSCollectionView 实现），转发即抛「无法识别的选择器」→ App 退出。
     /// 触发条件：拖拽在表格上方结束且未被接收（如拖回原目录）。draggingExited: 基类有实现，一并调用。
-    private static func runDragEndCallbackScenario() {
+    private static func runDragEndCallbackScenario(wc: MainWindowController, window: NSWindow) async {
         let table = FocusReportingTableView()
         let info = StubDraggingInfo()
         table.draggingExited(nil)
@@ -4639,7 +4639,102 @@ enum UISelfTest {
         record(true, "I-76 表格 draggingExited/draggingEnded 回调不崩溃")
         let external = FileDropPolicy.externalFileDragMask
         record(external.contains(.delete) && external.contains(.move) && external.contains(.copy),
-               "三视图拖出去来源掩码含 delete/move/copy（Dock 废纸篓可收，实际=0x\(external.rawValue)）")
+               "三视图拖出去来源掩码含 delete/move/copy（Dock 废纸篓可收，实际=\(external.rawValue)）")
+
+        let iconItem = FileIconItem()
+        iconItem.view.frame = NSRect(x: 0, y: 0, width: 120, height: 150)
+        iconItem.configure(icon: NSImage(size: NSSize(width: 80, height: 80)),
+                           name: "drag-fixture.txt", dimmed: false)
+        iconItem.view.layoutSubtreeIfNeeded()
+        if let label = iconItem.textField {
+            let centerInItem = label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY),
+                                             to: iconItem.view)
+            let hit = iconItem.view.hitTest(centerInItem)
+            let hitType = hit.map { String(describing: type(of: $0)) } ?? "nil"
+            record(hit !== label,
+                   "图标网格文件名文字区 hitTest 不落在 label（labelFrame=\(label.frame), hit=\(hitType)）")
+        } else {
+            record(false, "图标网格文件名文字区 hitTest 不落在 label（label 未创建）")
+        }
+
+        let fs = FileManager.default
+        let token = String(UUID().uuidString.prefix(8))
+        let box = fs.temporaryDirectory.appendingPathComponent("nspace-uitest-s1-\(token)", isDirectory: true)
+        try? fs.createDirectory(at: box, withIntermediateDirectories: true)
+        let fixture = box.appendingPathComponent("drag-label-\(token).txt")
+        try? Data("x".utf8).write(to: fixture)
+        let pane = wc.grid.activePane
+        let originalURL = pane.uiTestCurrentURL
+        let originalMode = pane.activeTab.viewMode
+        let savedFrame = window.frame
+        defer {
+            pane.navigate(to: originalURL)
+            pane.setViewMode(originalMode)
+            window.setFrame(savedFrame, display: true)
+            try? fs.removeItem(at: box)
+        }
+        window.setFrame(NSRect(x: savedFrame.origin.x, y: savedFrame.origin.y,
+                               width: max(savedFrame.width, 1000), height: max(savedFrame.height, 700)),
+                        display: true)
+        try? await Task.sleep(for: .milliseconds(150))
+        pane.setViewMode(.icons)
+        pane.navigate(to: box)
+        let loaded = await pollFS {
+            pane.uiTestViewCurrentDirectory.standardizedFileURL.path == box.standardizedFileURL.path
+                && pane.activeTab.iconVC?.model.items.contains { $0.name == fixture.lastPathComponent } == true
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard loaded, let iconVC = pane.activeTab.iconVC,
+              let col = viewTree(iconVC.view).compactMap({ $0 as? NSCollectionView }).first,
+              let grid = col as? IconGridCollectionView,
+              let ip = col.indexPathsForVisibleItems().first,
+              let item = col.item(at: ip) as? FileIconItem,
+              let label = item.textField,
+              let superview = iconVC.view.superview else {
+            record(false, "图标网格文件名文字区真实事件链发起拖拽（夹具未呈现 loaded=\(loaded)）")
+            return
+        }
+        let pWin = col.convert(label.convert(NSPoint(x: label.bounds.midX, y: label.bounds.midY), to: col),
+                               to: nil)
+        let pSuper = superview.convert(pWin, from: nil)
+        let hit = iconVC.view.hitTest(pSuper)
+        let hitType = hit.map { String(describing: type(of: $0)) } ?? "nil"
+        let t = ProcessInfo.processInfo.systemUptime
+        let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pWin, modifierFlags: [],
+                                      timestamp: t, windowNumber: window.windowNumber, context: nil,
+                                      eventNumber: 1, clickCount: 1, pressure: 1)
+        let drag1 = NSEvent.mouseEvent(with: .leftMouseDragged,
+                                       location: NSPoint(x: pWin.x + 12, y: pWin.y),
+                                       modifierFlags: [], timestamp: t + 0.05,
+                                       windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 2, clickCount: 1, pressure: 1)
+        let drag2 = NSEvent.mouseEvent(with: .leftMouseDragged,
+                                       location: NSPoint(x: pWin.x + 40, y: pWin.y + 10),
+                                       modifierFlags: [], timestamp: t + 0.1,
+                                       windowNumber: window.windowNumber, context: nil,
+                                       eventNumber: 3, clickCount: 1, pressure: 1)
+        let up = NSEvent.mouseEvent(with: .leftMouseUp,
+                                    location: NSPoint(x: pWin.x + 40, y: pWin.y + 10),
+                                    modifierFlags: [], timestamp: t + 0.15,
+                                    windowNumber: window.windowNumber, context: nil,
+                                    eventNumber: 4, clickCount: 1, pressure: 0)
+        grid.dragInitiated = false
+        defer { grid.dragInitiated = false }
+        if hit == nil || hit === label {
+            record(false,
+                   "图标网格文件名文字区真实事件链发起拖拽（hit=\(hitType), dragInitiated=false）")
+            return
+        }
+        if let down, let drag1, let drag2, let up, let hit {
+            hit.mouseDown(with: down)
+            hit.mouseDragged(with: drag1)
+            hit.mouseDragged(with: drag2)
+            hit.mouseUp(with: up)
+        }
+        try? await Task.sleep(for: .milliseconds(120))
+        record(hit != nil && hit !== label && grid.dragInitiated,
+               "图标网格文件名文字区真实事件链发起拖拽（hit=\(hitType), dragInitiated=\(grid.dragInitiated)）")
     }
 
     /// 回调不被读取时的最小 NSDraggingInfo：只用私有粘贴板，绝不碰用户剪贴板
