@@ -351,6 +351,13 @@ enum UISelfTest {
         let env = ProcessInfo.processInfo.environment
         // 场景1：视图切换绝不改变窗口尺寸（用户报告 bug 的回归断言）
         let pane = wc.grid.activePane
+        let mainSplit = wc.sidebarWrap.superview as? NSSplitView
+        func dividerLayerX() -> CGFloat? {
+            guard let split = mainSplit else { return nil }
+            return split.layer?.sublayers?.first {
+                abs($0.frame.width - split.dividerThickness) < 0.5
+            }?.frame.minX
+        }
         for (mode, name) in [(PaneViewMode.icons, "icons"), (.columns, "columns"), (.list, "list")] {
             pane.setViewMode(mode)
             try? await Task.sleep(for: .milliseconds(400))
@@ -483,17 +490,26 @@ enum UISelfTest {
         let contentXBefore = wc.contentColumnFrame.minX
         var driftFree = true
         var driftDetail = ""
+        var dividerStale = false
+        var dividerDetail = ""
         for i in 0..<3 {
             wc.setSidebar(collapsed: true)   // 折叠
             try? await Task.sleep(for: .milliseconds(220))
             window.contentView?.layoutSubtreeIfNeeded()
+            if let lx = dividerLayerX(), abs(lx - wc.sidebarWrap.frame.maxX) > 1 {
+                dividerStale = true; dividerDetail += " [轮\(i) 折叠 层X\(Int(lx))≠边界\(Int(wc.sidebarWrap.frame.maxX))]"
+            }
             wc.setSidebar(collapsed: false)  // 展开回原态
             try? await Task.sleep(for: .milliseconds(220))
             window.contentView?.layoutSubtreeIfNeeded()
+            if let lx = dividerLayerX(), abs(lx - wc.sidebarWrap.frame.maxX) > 1 {
+                dividerStale = true; dividerDetail += " [轮\(i) 展开 层X\(Int(lx))≠边界\(Int(wc.sidebarWrap.frame.maxX))]"
+            }
             if window.frame.size != sizeBefore { driftFree = false; driftDetail += " [轮\(i) 尺寸\(Int(window.frame.width))x\(Int(window.frame.height))]" }
             if abs(wc.contentColumnFrame.minX - contentXBefore) > 2 { driftFree = false; driftDetail += " [轮\(i) 右列X \(Int(contentXBefore))→\(Int(wc.contentColumnFrame.minX))]" }
         }
         record(driftFree, "折叠/展开 3 轮窗口尺寸与右列布局不漂移\(driftDetail)")
+        record(!dividerStale, "折叠/展开 divider 绘制层始终贴合边界（无 stale divider）\(dividerDetail)")
 
         // I-22：按钮路径折叠→再点必须真展开（侧栏可见且宽≥160，不是只移分割线）
         wc.toggleSidebar(nil)   // 折叠（与甲板侧栏钮同一路径 deckToggleSidebar→toggleSidebar）
@@ -621,6 +637,50 @@ enum UISelfTest {
         window.contentView?.layoutSubtreeIfNeeded()
         capture(window, "22-status-pill-dark")
         NSApp.appearance = savedAppr2
+
+        // 窄侧栏冷启动回归：受控宽窗口 frame（不同于启动默认尺寸）+ 记忆窄宽 170，
+        // 复现首轮 splitView 布局先于 savedSidebarWidth 读取的路径；展示后 divider 绘制层
+        // 必须贴合 170 边界，不得残留默认 200 处 CALayer。
+        let launchFrameKey = MainWindowController.frameDefaultsKey
+        let launchWidthKey = MainWindowController.sidebarWidthKey
+        let origLaunchFrame = UserDefaults.standard.string(forKey: launchFrameKey)
+        let origLaunchWidth = UserDefaults.standard.object(forKey: launchWidthKey)
+        let launchSupport = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nspace-uitest-s2-support-\(UUID().uuidString)", isDirectory: true)
+        let launchDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nspace-uitest-s2-launch-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: launchDir, withIntermediateDirectories: true)
+        UserDefaults.standard.set(NSStringFromRect(NSRect(x: 120, y: 120, width: 1470, height: 923)),
+                                  forKey: launchFrameKey)
+        UserDefaults.standard.set(170.0, forKey: launchWidthKey)
+        let cold = MainWindowController(kernel: wc.kernel, initialDirectory: launchDir,
+                                        layoutOverride: .single, supportDirectory: launchSupport)
+        let coldWindow = cold.window!
+        let coldSplit = cold.sidebarWrap.superview as? NSSplitView
+        func coldLayerX() -> CGFloat? {
+            coldSplit?.layer?.sublayers?.first {
+                abs($0.frame.width - (coldSplit?.dividerThickness ?? 1)) < 0.5
+            }?.frame.minX
+        }
+        coldWindow.makeKeyAndOrderFront(nil)
+        coldWindow.displayIfNeeded()
+        let firstLayerX = coldLayerX()
+        try? await Task.sleep(for: .milliseconds(120))
+        coldWindow.contentView?.layoutSubtreeIfNeeded()
+        let coldLayerX = coldLayerX()
+        let coldWidth = cold.sidebarWrap.frame.width
+        cold.teardown()
+        coldWindow.close()
+        if let origLaunchFrame { UserDefaults.standard.set(origLaunchFrame, forKey: launchFrameKey) }
+        else { UserDefaults.standard.removeObject(forKey: launchFrameKey) }
+        if let origLaunchWidth { UserDefaults.standard.set(origLaunchWidth, forKey: launchWidthKey) }
+        else { UserDefaults.standard.removeObject(forKey: launchWidthKey) }
+        try? FileManager.default.removeItem(at: launchSupport)
+        try? FileManager.default.removeItem(at: launchDir)
+        window.makeKeyAndOrderFront(nil)
+        record(abs(coldWidth - 170) < 1 && abs((firstLayerX ?? -1) - coldWidth) < 1
+               && abs((coldLayerX ?? -1) - coldWidth) < 1,
+               "窄侧栏冷启动首轮布局/分割线无 stale divider（宽 \(Int(coldWidth))，首帧层X \(firstLayerX.map { String(Int($0)) } ?? "nil")，稳态层X \(coldLayerX.map { String(Int($0)) } ?? "nil")）")
     }
 
     private static func runFileOperationsScenario(wc: MainWindowController, window: NSWindow) async {
